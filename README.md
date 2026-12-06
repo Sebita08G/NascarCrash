@@ -22,6 +22,13 @@ Reglas que el código asume (ajustables en `CFG`):
 - Pista: 15.5 unidades de largo en Z, carretera de 2.8 de ancho centrada en x≈0.025 y asfalto a y=0.0625 (`roadCenterX`, `roadTopY`, `tileLen`). Las dos piezas deben tener el mismo largo para encajar.
 - Los modelos se fusionan en una sola malla al cargar (1 draw call por pieza o coche).
 
+## Clima y audio
+- **Clima:** al pulsar START/RESTART hay un 50 % de probabilidad de lluvia (`CFG.rainChance`). Con lluvia: gotas pixeladas (palos de 1 px), cielo y niebla azul marino, luz más tenue y un filtro azul oscuro (`#tint` en `style.css`).
+- **Música** (`assets/music/`): soleado → `music1` y `music4`; lluvia → `music2` y `music3`. Empieza en la luz verde y, al terminar una pista, suena la otra.
+- **Efectos** (`assets/sounds/`): `idle` (coche parado durante la cuenta atrás), `countdown` (3 pulsos = 3 luces rojas), `start` (luz verde), `accelerate` (arranque), `running` (marcha constante, su tono sube con la velocidad), `crash` (choque).
+- Los bucles `idle` y `running` se recortan y se mezclan al cargar para que no se oiga el corte.
+- El audio solo puede sonar tras pulsar START (restricción de los navegadores).
+
 ## Three.js
 Se carga desde la CDN de jsDelivr (0.160.0), incluidos `GLTFLoader` y `BufferGeometryUtils`. Para jugar sin conexión, descarga `three.module.js` y la carpeta `examples/jsm` de esa versión a `assets/vendor/` y cambia las rutas del importmap en `index.html`.
 
@@ -29,6 +36,6 @@ Se carga desde la CDN de jsDelivr (0.160.0), incluidos `GLTFLoader` y `BufferGeo
 ← / → o A / D: cambiar de carril · ESC: pausa · Enter/Espacio: empezar o reiniciar
 
 ## Limitaciones conocidas
-- Sin sonido.
+- Sin sonido de lluvia (no hay archivo); el audio depende de los archivos de `assets/music` y `assets/sounds`.
 - Las ruedas no giran (son cubos); los rivales comparten el mismo número y patrocinador del modelo, solo cambia el color.
 - Circuito recto infinito (el modelo de pista es recto).

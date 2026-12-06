@@ -29,7 +29,19 @@ const CFG = {
   pixelScale: 1,           // 0.5 = más pixelado; 1 = resolución nativa
   hitX: 1.9, hitZ: 3.1,
   rivalHues: [40, 110, 170, 210, 260, 310],        // variantes de color de los rivales
-  bestKey: 'nascarRunnerBest'
+  bestKey: 'nascarRunnerBest',
+  rainChance: 0.5, rainDrops: 260,
+  countdownGo: 3.0,        // los 3 pulsos del semáforo suenan en 0 s, 1 s y 2 s; la luz verde en 3 s
+  launchTime: 3.5,         // segundos que tarda el coche en alcanzar su velocidad desde parado
+  musicVol: 0.45,
+  sfx: {
+    countdown: 'assets/sounds/countdown.mp3', start: 'assets/sounds/start.mp3', idle: 'assets/sounds/idle.mp3',
+    accelerate: 'assets/sounds/accelerate.mp3', running: 'assets/sounds/running.mp3', crash: 'assets/sounds/crash.mp3'
+  },
+  music: {
+    sunny: ['assets/music/music1.ogg', 'assets/music/music4.ogg'],
+    rain: ['assets/music/music2.ogg', 'assets/music/music3.ogg']
+  }
 };
 
 const $ = id => document.getElementById(id);
@@ -43,7 +55,8 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x58b4ff);
 scene.fog = new THREE.Fog(0x9ad4ff, 80, 230);
 const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 400);
-scene.add(new THREE.HemisphereLight(0xffffff, 0xaaaaaa, 0.7 * Math.PI));   // x PI: three r155+ ya no usa luces "legacy"
+const hemi = new THREE.HemisphereLight(0xffffff, 0xaaaaaa, 0.7 * Math.PI);   // x PI: three r155+ ya no usa luces "legacy"
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 0.4 * Math.PI);
 sun.position.set(6, 12, 8);
 scene.add(sun);
@@ -169,9 +182,141 @@ function buildWorld() {
   }
 }
 
+// ---------- Clima: soleado / lluvia (50 % de probabilidad por partida) ----------
+let weather = 'sunny';
+const rainCv = $('rain'), rainCtx = rainCv.getContext('2d');
+const RAIN_PX = 4;                                   // cada "píxel" de lluvia = 4 px de pantalla
+let drops = [];
+function newDrop(anywhere) {
+  const near = Math.random() < 0.4;                  // gotas cercanas: más largas, rápidas y brillantes
+  return {
+    x: (Math.random() * rainCv.width) | 0,
+    y: anywhere ? Math.random() * rainCv.height : -rand(2, 12),
+    len: near ? 7 + ((Math.random() * 4) | 0) : 3 + ((Math.random() * 3) | 0),
+    v: near ? rand(190, 260) : rand(110, 160),
+    a: near ? 0.85 : 0.5
+  };
+}
+function resetRain() {
+  rainCv.width = Math.ceil(innerWidth / RAIN_PX); rainCv.height = Math.ceil(innerHeight / RAIN_PX);
+  drops = Array.from({ length: CFG.rainDrops }, () => newDrop(true));
+}
+addEventListener('resize', resetRain);
+resetRain();
+function updateRain(dt, frozen) {
+  rainCtx.clearRect(0, 0, rainCv.width, rainCv.height);
+  if (weather !== 'rain') return;
+  for (const d of drops) {
+    if (!frozen) d.y += d.v * dt;
+    if (d.y > rainCv.height) Object.assign(d, newDrop(false));
+    rainCtx.fillStyle = 'rgba(205,225,255,' + d.a + ')';
+    rainCtx.fillRect(d.x, d.y | 0, 1, d.len);        // "palo" de 1 px de ancho
+  }
+}
+function setWeather(w) {
+  weather = w;
+  const rain = w === 'rain';
+  scene.background.set(rain ? 0x16233f : 0x58b4ff);
+  scene.fog.color.set(rain ? 0x1d2c4d : 0x9ad4ff);
+  scene.fog.near = rain ? 50 : 80; scene.fog.far = rain ? 190 : 230;
+  hemi.intensity = (rain ? 0.42 : 0.7) * Math.PI;
+  sun.intensity = (rain ? 0.18 : 0.4) * Math.PI;
+  ground.material.color.set(rain ? 0x1a4010 : 0x358408);
+  $('tint').classList.toggle('hidden', !rain);        // filtro oscuro azul marino
+}
+
+// ---------- Audio: efectos (Web Audio) + música (HTMLAudio) ----------
+const actx = new (window.AudioContext || window.webkitAudioContext)();
+const master = actx.createGain(); master.gain.value = 0.9; master.connect(actx.destination);
+const buffers = {};
+async function loadAudio() {
+  try {
+    await Promise.all(Object.entries(CFG.sfx).map(async ([k, url]) => {
+      const res = await fetch(url);
+      buffers[k] = await actx.decodeAudioData(await res.arrayBuffer());
+    }));
+    buffers.idle = makeLoop(buffers.idle); buffers.running = makeLoop(buffers.running);
+  } catch (e) { console.warn('Audio no disponible:', e); }   // el juego sigue sin sonido
+}
+// Bucle sin cortes: recorta el silencio del MP3 y mezcla el final con el principio
+function makeLoop(buf, xfSec = 0.04) {
+  const sr = buf.sampleRate, ch = buf.numberOfChannels, d0 = buf.getChannelData(0);
+  let s = 0, e = buf.length - 1;
+  while (s < e && Math.abs(d0[s]) < 0.002) s++;
+  while (e > s && Math.abs(d0[e]) < 0.002) e--;
+  const len = e - s + 1, xf = Math.min(Math.floor(xfSec * sr), len >> 2), L = len - xf;
+  const out = actx.createBuffer(ch, L, sr);
+  for (let c = 0; c < ch; c++) {
+    const src = buf.getChannelData(c), dst = out.getChannelData(c);
+    for (let i = 0; i < L; i++) dst[i] = src[s + i];
+    for (let i = 0; i < xf; i++) { const t = (i / xf) * Math.PI / 2; dst[i] = src[s + i] * Math.sin(t) + src[s + L + i] * Math.cos(t); }
+  }
+  return out;
+}
+function playSfx(name, { vol = 1, loop = false } = {}) {
+  if (!buffers[name]) return null;
+  const src = actx.createBufferSource(), g = actx.createGain();
+  src.buffer = buffers[name]; src.loop = loop; g.gain.value = vol;
+  src.connect(g); g.connect(master); src.start();
+  return { src, g };
+}
+function stopSfx(h, sec = 0.2) {
+  if (!h) return;
+  const t = actx.currentTime;
+  h.g.gain.cancelScheduledValues(t); h.g.gain.setValueAtTime(h.g.gain.value, t); h.g.gain.linearRampToValueAtTime(0, t + sec);
+  try { h.src.stop(t + sec + 0.05); } catch (e) { /* ya parado */ }
+}
+let cdH = null, idleH = null, accelH = null, runH = null;
+
+let musicEl = null, musicFade = null;
+function fadeMusic(to, ms, thenPause) {
+  if (!musicEl) return;
+  clearInterval(musicFade);
+  const el = musicEl, from = el.volume, t0 = performance.now();
+  musicFade = setInterval(() => {
+    const k = Math.min(1, (performance.now() - t0) / ms);
+    el.volume = from + (to - from) * k;
+    if (k >= 1) { clearInterval(musicFade); if (thenPause) el.pause(); }
+  }, 50);
+}
+function startMusic() {                                // soleado: music1/4 · lluvia: music2/3
+  stopMusic();
+  const list = CFG.music[weather].slice().sort(() => Math.random() - 0.5);
+  let i = 0;
+  const el = musicEl = new Audio();
+  el.volume = 0;
+  const next = () => { el.src = list[i++ % list.length]; el.play().catch(() => {}); };
+  el.addEventListener('ended', next);                  // al acabar, suena la otra pista
+  next(); fadeMusic(CFG.musicVol, 1500);
+}
+function stopMusic() {
+  clearInterval(musicFade);
+  if (musicEl) { musicEl.pause(); musicEl = null; }
+}
+function stopAllAudio() {
+  [cdH, idleH, accelH, runH].forEach(h => stopSfx(h, 0.05));
+  cdH = idleH = accelH = runH = null;
+  stopMusic();
+}
+function launchAudio() {                               // luz verde: sonido de salida + aceleración -> marcha constante
+  const t = actx.currentTime;
+  playSfx('start', { vol: 0.9 });
+  stopSfx(idleH, 0.4); idleH = null;
+  accelH = playSfx('accelerate', { vol: 0.6 });
+  if (accelH) { accelH.g.gain.setValueAtTime(0.6, t + 2.8); accelH.g.gain.linearRampToValueAtTime(0, t + 4.2); accelH.src.stop(t + 4.3); }
+  runH = playSfx('running', { vol: 0, loop: true });
+  if (runH) { runH.g.gain.setValueAtTime(0, t + 2.5); runH.g.gain.linearRampToValueAtTime(0.5, t + 3.8); }
+  startMusic();
+}
+function crashAudio() {
+  stopSfx(runH, 0.15); stopSfx(accelH, 0.15); stopSfx(idleH, 0.1); runH = accelH = idleH = null;
+  playSfx('crash', { vol: 1 });
+  fadeMusic(0, 1800, true);
+}
+
 // ---------- Estado del juego ----------
 let state = 'menu';         // menu | playing | paused | crash | over
-let speed = 0, dist = 0, score = 0, passed = 0, elapsed = 0, spawnTimer = 0, crashT = 0, menuT = 0;
+let speed = 0, dist = 0, score = 0, passed = 0, elapsed = 0, spawnTimer = 0, crashT = 0, menuT = 0, ctTime = 0, launchT = 0, pausedFrom = 'playing';
 let laneIdx = 1, px = 0, patternQ = [];
 let best = 0;
 try { best = parseInt(localStorage.getItem(CFG.bestKey) || '0', 10) || 0; } catch (e) { /* sin localStorage */ }
@@ -211,7 +356,7 @@ function spawnRow() {
   }
 }
 function crash() {
-  state = 'crash'; crashT = 0;
+  state = 'crash'; crashT = 0; crashAudio();
   if (score > best) { best = score; try { localStorage.setItem(CFG.bestKey, String(best)); } catch (e) { /* ignorar */ } }
 }
 
@@ -227,9 +372,20 @@ function update(dt) {
   }
   if (state === 'paused') return;
 
+  if (state === 'countdown') {                                      // semáforo: el coche espera parado
+    ctTime += dt; updateLights();
+    camera.position.set(0, 5.2, 10.5); camera.lookAt(0, 1.3, -16);
+    if (camera.fov !== 62) { camera.fov = 62; camera.updateProjectionMatrix(); }
+    if (ctTime >= CFG.countdownGo) launch();
+    return;
+  }
+
   if (state === 'playing') {
     elapsed += dt;
-    speed = CFG.speedStart + (CFG.speedMax - CFG.speedStart) * d;
+    launchT += dt;
+    const lf = Math.min(1, launchT / CFG.launchTime);               // arranque progresivo desde parado
+    speed = (CFG.speedStart + (CFG.speedMax - CFG.speedStart) * d) * (lf * lf * (3 - 2 * lf));
+    if (runH) runH.src.playbackRate.value = 0.85 + 0.5 * Math.min(1, speed / CFG.speedMax);
     dist += speed * dt;
     spawnTimer -= dt;
     if (spawnTimer <= 0) { spawnRow(); spawnTimer = CFG.intervalStart - (CFG.intervalStart - CFG.intervalMin) * d; }
@@ -275,9 +431,25 @@ function update(dt) {
 
 // ---------- Pantallas / entrada ----------
 const show = (id, v) => $(id).classList.toggle('hidden', !v);
+function updateLights() {
+  const on = ctTime >= 2 ? 3 : ctTime >= 1 ? 2 : 1;                 // pulsos del audio en 0 s, 1 s y 2 s
+  [...$('lights').children].forEach((el, i) => el.classList.toggle('on', i < on));
+}
+function launch() {
+  state = 'playing'; launchT = 0; spawnTimer = 0.8;
+  $('lights').classList.add('go');
+  launchAudio();
+  setTimeout(() => show('lights', false), 1500);
+}
 function startGame() {
   if (!player) return;
-  resetGame(); state = 'playing';
+  resetGame();
+  setWeather(Math.random() < CFG.rainChance ? 'rain' : 'sunny');
+  stopAllAudio(); actx.resume();
+  state = 'countdown'; ctTime = 0; launchT = 0;
+  $('lights').classList.remove('go'); show('lights', true); updateLights();
+  cdH = playSfx('countdown', { vol: 0.9 });
+  idleH = playSfx('idle', { vol: 0.5, loop: true });
   show('menu', false); show('over', false); show('pause', false); show('hud', true);
 }
 function showOver() {
@@ -286,8 +458,13 @@ function showOver() {
   show('over', true);
 }
 function togglePause() {
-  if (state === 'playing') { state = 'paused'; show('pause', true); }
-  else if (state === 'paused') { state = 'playing'; show('pause', false); }
+  if (state === 'playing' || state === 'countdown') {
+    pausedFrom = state; state = 'paused'; show('pause', true);
+    actx.suspend(); if (musicEl) musicEl.pause();
+  } else if (state === 'paused') {
+    state = pausedFrom; show('pause', false);
+    actx.resume(); if (musicEl) musicEl.play().catch(() => {});
+  }
 }
 $('btnStart').onclick = startGame;
 $('btnRestart').onclick = startGame;
@@ -301,7 +478,7 @@ addEventListener('keydown', e => {
   if (k === 'arrowleft' || k === 'a') laneIdx = Math.max(0, laneIdx - 1);
   if (k === 'arrowright' || k === 'd') laneIdx = Math.min(2, laneIdx + 1);
 });
-document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'playing') togglePause(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && (state === 'playing' || state === 'countdown')) togglePause(); });
 
 // ---------- Bucle principal ----------
 let last = performance.now();
@@ -309,6 +486,7 @@ function frame(t) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (t - last) / 1000); last = t;
   update(dt);
+  updateRain(dt, state === 'paused');
   renderer.render(scene, camera);
 }
 requestAnimationFrame(frame);
@@ -316,7 +494,7 @@ requestAnimationFrame(frame);
 // ---------- Arranque: cargar modelos ----------
 const btn = $('btnStart');
 btn.disabled = true; btn.textContent = 'CARGANDO...';
-loadAll().then(() => {
+Promise.all([loadAll(), loadAudio()]).then(() => {
   buildWorld(); resetGame(); state = 'menu';
   btn.disabled = false; btn.textContent = 'START GAME';
 }).catch(err => {
