@@ -31,3 +31,23 @@ button:disabled { opacity: .6; cursor: wait; }
 #lights i { width: 48px; height: 48px; border-radius: 50%; background: #3a0a0a; border: 3px solid #000; }
 #lights i.on { background: #ff2a2a; box-shadow: 0 0 18px #f00; }
 #lights.go i { background: #22e04a; box-shadow: 0 0 18px #0f0; }
+
+#lapPop { position: fixed; top: 24%; left: 50%; transform: translate(-50%, 0); text-align: center; opacity: 0; pointer-events: none; }
+#lapPop b { display: block; font-size: clamp(28px, 5vw, 52px); color: var(--yellow); text-shadow: 3px 3px 0 var(--red), 6px 6px 0 #000; letter-spacing: 3px; }
+#lapPop span { display: block; margin-top: 6px; font-size: clamp(14px, 2.2vw, 22px); text-shadow: 2px 2px 0 #000; letter-spacing: 2px; }
+#lapPop.show { animation: lapPop 1.8s linear forwards; }
+@keyframes lapPop {
+  0% { opacity: 0; transform: translate(-50%, 10px) scale(.6); }
+  12% { opacity: 1; transform: translate(-50%, 0) scale(1.15); }
+  20% { transform: translate(-50%, 0) scale(1); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -12px) scale(1); }
+}
+#nitroBar { position: fixed; bottom: 6%; left: 50%; transform: translateX(-50%); width: min(320px, 60vw); text-align: center; pointer-events: none; }
+#nitroBar span { font-size: 13px; letter-spacing: 3px; color: #9fe4ff; text-shadow: 2px 2px 0 #000; }
+#nitroBar div { margin-top: 4px; height: 14px; border: 3px solid #9fe4ff; background: rgba(0,0,40,.7); box-shadow: 4px 4px 0 #000; }
+#nitroBar i { display: block; height: 100%; width: 100%; background: #7fd8ff; }
+
+#camHint { position: fixed; left: 14px; bottom: 14px; font-size: 14px; letter-spacing: 2px; color: #fff; text-shadow: 2px 2px 0 #000; background: rgba(0,0,40,.7); border: 3px solid var(--yellow); padding: 6px 12px; opacity: 0; pointer-events: none; }
+#camHint.show { animation: camHint 1.6s linear forwards; }
+@keyframes camHint { 0% { opacity: 0; } 10% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }

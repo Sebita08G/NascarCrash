@@ -11,32 +11,38 @@ const CFG = {
   models: {
     car: 'assets/cars/player.gltf',
     course1: 'assets/environment/course1.gltf',   // pista con línea de meta
-    course2: 'assets/environment/course2.gltf'    // pista normal
+    course2: 'assets/environment/course2.gltf',   // pista normal
+    nitro: 'assets/environment/nitro.gltf'        // objeto nitro
   },
   // Escala: 1 unidad de Blockbench = 3.2 unidades de juego (la carretera de 2.8 ud pasa a ~9 y cada carril a ~3)
   modelScale: 3.2,
   roadCenterX: 0.025,      // centro de la carretera en el modelo de pista
   roadTopY: 0.0625,        // altura del asfalto en el modelo de pista
   tileLen: 15.5 * 3.2,     // largo de una pieza de pista (z de -7.75 a 7.75)
-  tileCount: 6,
+  tileCount: 7,            // 1 pieza detrás del jugador + 6 por delante
   course1Every: 11,        // 1 pieza con meta + 10 piezas normales
   lanes: [-3, 0, 3],
-  speedStart: 32, speedMax: 72,
+  // Velocidad en unidades/s; el HUD muestra km/h = unidades x 3.2. Vuelta 1: 210 km/h -> vuelta 20 (y después): 340 km/h
+  speedStart: 210 / 3.2, speedMax: 340 / 3.2,
   approachFactor: 0.6,
-  spawnZ: -150, despawnZ: 20,
-  intervalStart: 1.5, intervalMin: 0.85,
-  rampSeconds: 100,
+  spawnZ: -220, despawnZ: 20,
+  rowGapStart: 26, rowGapEnd: 20,   // distancia entre filas de obstáculos (más corta = más coches por segundo)
+  rivalPool: 32,
+  maxLaps: 20,             // la dificultad (velocidad y coches) sube con cada vuelta hasta la vuelta 20
+  nitro: { minLaps: 5, maxLaps: 7, duration: 8, speedMul: 1.35 },   // aparece cada 5-10 vueltas; dura 8 s
   pixelScale: 1,           // 0.5 = más pixelado; 1 = resolución nativa
   hitX: 1.9, hitZ: 3.1,
   rivalHues: [40, 110, 170, 210, 260, 310],        // variantes de color de los rivales
   bestKey: 'nascarRunnerBest',
   rainChance: 0.5, rainDrops: 260,
   countdownGo: 3.0,        // los 3 pulsos del semáforo suenan en 0 s, 1 s y 2 s; la luz verde en 3 s
-  launchTime: 3.5,         // segundos que tarda el coche en alcanzar su velocidad desde parado
+  launchTime: 4,           // respaldo si accelerate.mp3 no carga; normalmente el arranque dura lo mismo que accelerate (15 s)
   musicVol: 0.45,
+  musicGain: { 'music2.ogg': 2.0, 'music4.ogg': 1.3 },     // multiplicador por pista (music2 sonaba ~6 dB más baja)
   sfx: {
     countdown: 'assets/sounds/countdown.mp3', start: 'assets/sounds/start.mp3', idle: 'assets/sounds/idle.mp3',
-    accelerate: 'assets/sounds/accelerate.mp3', running: 'assets/sounds/running.mp3', crash: 'assets/sounds/crash.mp3'
+    accelerate: 'assets/sounds/accelerate.mp3', running: 'assets/sounds/running.mp3', crash: 'assets/sounds/crash.mp3',
+    nextLap: 'assets/sounds/next_lap.ogg'
   },
   music: {
     sunny: ['assets/music/music1.ogg', 'assets/music/music4.ogg'],
@@ -47,6 +53,7 @@ const CFG = {
 const $ = id => document.getElementById(id);
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[(Math.random() * arr.length) | 0];
+const randInt = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
 
 // ---------- Renderer / escena ----------
 const canvas = $('game');
@@ -93,10 +100,10 @@ function bake(root, post) {
 }
 const lambert = map => new THREE.MeshLambertMaterial({ map, alphaTest: 0.05, side: THREE.DoubleSide });
 
-let carGeo, carMap, course = {};
+let carGeo, carMap, course = {}, nitroGeo, nitroMat;
 async function loadAll() {
   const loader = new GLTFLoader();
-  const [car, c1, c2] = await Promise.all([CFG.models.car, CFG.models.course1, CFG.models.course2].map(u => loader.loadAsync(u)));
+  const [car, c1, c2, nit] = await Promise.all([CFG.models.car, CFG.models.course1, CFG.models.course2, CFG.models.nitro].map(u => loader.loadAsync(u)));
   const S = CFG.modelScale;
 
   // Coche: centrado en x/z, ruedas apoyadas en y=0, morro hacia -Z
@@ -118,6 +125,15 @@ async function loadAll() {
     r.map.needsUpdate = true;
     course[name] = { geo: r.geometry, mat: lambert(r.map) };
   });
+
+  // Nitro: centrado en x/z y apoyado en y=0 (se dibuja sin iluminación para que brille)
+  const n = bake(nit.scene, g => {
+    g.computeBoundingBox(); const bb = g.boundingBox;
+    g.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2); g.scale(S, S, S);
+  });
+  n.map.minFilter = n.map.magFilter = THREE.NearestFilter;
+  nitroGeo = n.geometry;
+  nitroMat = new THREE.MeshBasicMaterial({ map: n.map, alphaTest: 0.05, side: THREE.DoubleSide });
 }
 
 // Variante de color del coche (rota el tono de los píxeles con color; negros y grises no cambian)
@@ -154,31 +170,61 @@ function makeCar(mat) {
 
 // ---------- Circuito infinito: piezas recicladas ----------
 const tiles = []; let tileN = 0;
+const LINE_Z = 5.65 * 3.2;          // centro de la línea de meta dentro de la pieza course1
+const START_LINE_Z = -4;            // la línea de salida queda justo delante del morro del coche
 function setTile(mesh, n) {
-  const c = course[n % CFG.course1Every === 1 ? 'course1' : 'course2'];   // n=1,12,23...: una con meta cada 10 normales
+  const line = n % CFG.course1Every === 0;                          // n = 0, 11, 22...: 1 con meta cada 10 normales
+  const c = course[line ? 'course1' : 'course2'];
   mesh.geometry = c.geo; mesh.material = c.mat;
+  mesh.userData.line = line; mesh.userData.counted = false;
+}
+function layoutTiles() {
+  tiles.forEach((m, j) => { const k = j - 1; m.position.z = START_LINE_Z - LINE_Z - k * CFG.tileLen; setTile(m, k); });
+  tiles[1].userData.counted = true;                                 // la línea de salida no cuenta como vuelta
+  tileN = CFG.tileCount - 1;
 }
 function scrollRoad(d) {
   const L = CFG.tileLen;
   for (const t of tiles) {
     t.position.z += d;
+    if (t.userData.line && !t.userData.counted && t.position.z + LINE_Z >= 0) {   // el jugador cruza la meta
+      t.userData.counted = true;
+      if (state === 'playing') onLap();
+    }
     if (t.position.z > L / 2 + 14) { t.position.z -= CFG.tileCount * L; setTile(t, tileN++); }
   }
 }
 
 // ---------- Jugador y rivales ----------
-let player; const rivals = [];
+let player, aura, auraGlow, nitroItem; const rivals = [];
 function buildWorld() {
   for (let k = 0; k < CFG.tileCount; k++) {
-    const m = new THREE.Mesh(course.course2.geo, course.course2.mat);
-    m.position.z = 14 - k * CFG.tileLen; setTile(m, k); scene.add(m); tiles.push(m);
+    const m = new THREE.Mesh(course.course2.geo, course.course2.mat); scene.add(m); tiles.push(m);
   }
-  tileN = CFG.tileCount;
+  layoutTiles();
   player = makeCar(lambert(carMap)); scene.add(player);
+  // Aura azul claro del nitro: copia del coche con brillo aditivo + resplandor en el suelo
+  aura = new THREE.Mesh(carGeo, new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false }));
+  aura.scale.set(1.16, 1.2, 1.1); aura.visible = false; player.add(aura);
+  const gc = document.createElement('canvas'); gc.width = gc.height = 24;
+  const gg = gc.getContext('2d'), gr = gg.createRadialGradient(12, 12, 1, 12, 12, 12);
+  gr.addColorStop(0, 'rgba(140,220,255,0.95)'); gr.addColorStop(1, 'rgba(140,220,255,0)');
+  gg.fillStyle = gr; gg.fillRect(0, 0, 24, 24);
+  const glowTex = new THREE.CanvasTexture(gc); glowTex.colorSpace = THREE.SRGBColorSpace; glowTex.magFilter = glowTex.minFilter = THREE.NearestFilter;
+  const glowMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  auraGlow = new THREE.Mesh(new THREE.PlaneGeometry(7, 9).rotateX(-Math.PI / 2), glowMat);
+  auraGlow.position.y = 0.06; auraGlow.visible = false; player.add(auraGlow);
+
+  // Objeto nitro (se recoge al tocarlo)
+  const group = new THREE.Group(), mesh = new THREE.Mesh(nitroGeo, nitroMat);
+  const ng = new THREE.Mesh(new THREE.PlaneGeometry(4, 4).rotateX(-Math.PI / 2), glowMat); ng.position.y = 0.06;
+  group.add(mesh, ng); group.visible = false; scene.add(group);
+  nitroItem = { group, mesh, active: false, x: 0, z: 0 };
+
   const mats = CFG.rivalHues.map(h => lambert(tintedMap(carMap, h)));
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < CFG.rivalPool; i++) {
     const car = makeCar(mats[i % mats.length]); car.visible = false; scene.add(car);
-    rivals.push({ car, active: false, passed: false, x: 0, z: 0 });
+    rivals.push({ car, active: false, passed: false, fly: null, x: 0, z: 0 });
   }
 }
 
@@ -253,11 +299,11 @@ function makeLoop(buf, xfSec = 0.04) {
   }
   return out;
 }
-function playSfx(name, { vol = 1, loop = false } = {}) {
+function playSfx(name, { vol = 1, loop = false, rate = 1, when = 0 } = {}) {
   if (!buffers[name]) return null;
   const src = actx.createBufferSource(), g = actx.createGain();
-  src.buffer = buffers[name]; src.loop = loop; g.gain.value = vol;
-  src.connect(g); g.connect(master); src.start();
+  src.buffer = buffers[name]; src.loop = loop; src.playbackRate.value = rate; g.gain.value = vol;
+  src.connect(g); g.connect(master); src.start(when);
   return { src, g };
 }
 function stopSfx(h, sec = 0.2) {
@@ -279,15 +325,21 @@ function fadeMusic(to, ms, thenPause) {
     if (k >= 1) { clearInterval(musicFade); if (thenPause) el.pause(); }
   }, 50);
 }
+const trackVol = src => Math.min(1, CFG.musicVol * (CFG.musicGain[src.split('/').pop()] || 1));
 function startMusic() {                                // soleado: music1/4 · lluvia: music2/3
   stopMusic();
   const list = CFG.music[weather].slice().sort(() => Math.random() - 0.5);
   let i = 0;
   const el = musicEl = new Audio();
   el.volume = 0;
-  const next = () => { el.src = list[i++ % list.length]; el.play().catch(() => {}); };
+  let first = true;
+  const next = () => {
+    const src = list[i++ % list.length], v = trackVol(src);
+    el.src = src; el.play().catch(() => {});
+    if (first) { first = false; fadeMusic(v, 1500); } else el.volume = v;
+  };
   el.addEventListener('ended', next);                  // al acabar, suena la otra pista
-  next(); fadeMusic(CFG.musicVol, 1500);
+  next();
 }
 function stopMusic() {
   clearInterval(musicFade);
@@ -298,14 +350,13 @@ function stopAllAudio() {
   cdH = idleH = accelH = runH = null;
   stopMusic();
 }
-function launchAudio() {                               // luz verde: sonido de salida + aceleración -> marcha constante
+function launchAudio() {                               // luz verde: start + accelerate COMPLETO; al acabar, running en bucle
   const t = actx.currentTime;
   playSfx('start', { vol: 0.9 });
-  stopSfx(idleH, 0.4); idleH = null;
+  stopSfx(idleH, 0.3); idleH = null;
   accelH = playSfx('accelerate', { vol: 0.6 });
-  if (accelH) { accelH.g.gain.setValueAtTime(0.6, t + 2.8); accelH.g.gain.linearRampToValueAtTime(0, t + 4.2); accelH.src.stop(t + 4.3); }
-  runH = playSfx('running', { vol: 0, loop: true });
-  if (runH) { runH.g.gain.setValueAtTime(0, t + 2.5); runH.g.gain.linearRampToValueAtTime(0.5, t + 3.8); }
+  const dur = buffers.accelerate ? buffers.accelerate.duration : 0;
+  runH = playSfx('running', { vol: 0.5, loop: true, when: t + dur });
   startMusic();
 }
 function crashAudio() {
@@ -316,38 +367,52 @@ function crashAudio() {
 
 // ---------- Estado del juego ----------
 let state = 'menu';         // menu | playing | paused | crash | over
-let speed = 0, dist = 0, score = 0, passed = 0, elapsed = 0, spawnTimer = 0, crashT = 0, menuT = 0, ctTime = 0, launchT = 0, pausedFrom = 'playing';
+let speed = 0, dist = 0, score = 0, passed = 0, elapsed = 0, spawnDist = 0, crashT = 0, menuT = 0, ctTime = 0, launchT = 0, pausedFrom = 'playing';
 let laneIdx = 1, px = 0, patternQ = [];
+let lap = 0, baseSpeed = 0, nitroT = 0, nitroF = 0, nitroNextLap = 0, nitroSpawn = -1, hitSfxAt = 0;
 let best = 0;
 try { best = parseInt(localStorage.getItem(CFG.bestKey) || '0', 10) || 0; } catch (e) { /* sin localStorage */ }
 $('hBest').textContent = best;
-const diffNow = () => Math.min(1, elapsed / CFG.rampSeconds);
+const diffNow = () => Math.min(1, lap / CFG.maxLaps);      // dificultad según la vuelta (0 a 1)
+const lapText = () => (lap <= CFG.maxLaps ? lap + '/' + CFG.maxLaps : String(lap));
+const launchDur = () => (buffers.accelerate ? buffers.accelerate.duration : CFG.launchTime);
 
 function resetGame() {
-  rivals.forEach(r => { r.active = false; r.car.visible = false; });
-  speed = CFG.speedStart; dist = 0; score = 0; passed = 0; elapsed = 0; spawnTimer = 1.0;
-  laneIdx = 1; px = 0; patternQ = [];
+  rivals.forEach(r => { r.active = false; r.fly = null; r.car.visible = false; r.car.rotation.set(0, 0, 0); });
+  layoutTiles();
+  lap = 0; baseSpeed = CFG.speedStart; nitroT = 0; nitroF = 0; nitroSpawn = -1; nitroNextLap = randInt(CFG.nitro.minLaps, CFG.nitro.maxLaps);
+  nitroItem.active = false; nitroItem.group.visible = false; aura.visible = auraGlow.visible = false;
+  $('hLap').textContent = lapText(); $('nitroBar').classList.add('hidden'); $('lapPop').classList.remove('show');
+  speed = CFG.speedStart; dist = 0; score = 0; passed = 0; elapsed = 0; spawnDist = 20;
+  laneIdx = 1; px = 0; patternQ = []; lastFree = [1];
   player.position.set(0, 0, 0); player.rotation.set(0, 0, 0);
-  camera.position.set(0, 5.2, 10.5);
+  updateCamera(0, true);
 }
 
-// Carriles LIBRES de la fila: siempre queda al menos uno => nunca imposible
-function nextFreeLanes() {
+// Cada fila bloquea el carril donde puede estar el jugador => obliga a cambiar de carril constantemente.
+// Siempre queda al menos un carril libre y alcanzable (nunca imposible).
+let lastFree = [1];                                  // carriles donde puede estar el jugador tras la fila anterior
+function nextFreeLanes(approach) {
   const d = diffNow();
-  if (patternQ.length) return [patternQ.shift()];
-  if (d > 0.3 && Math.random() < 0.2 + 0.3 * d) {                    // eslalon: el carril libre se desplaza 1 carril por fila
-    const seq = Math.random() < 0.5 ? [0, 1, 2] : [2, 1, 0];
-    patternQ = seq.slice(1); return [seq[0]];
+  const gap = CFG.rowGapStart + (CFG.rowGapEnd - CFG.rowGapStart) * d;
+  const reach = gap / Math.max(approach, 1) < 1.0 ? 1 : 2;           // carriles que da tiempo a cambiar entre filas
+  let free;
+  if (Math.random() < 0.45 + 0.5 * d) {                               // 2 coches (un solo carril libre): más frecuente cada vuelta
+    const ok = [0, 1, 2].filter(f => lastFree.every(p => Math.abs(p - f) <= reach));
+    const moving = ok.filter(f => !lastFree.includes(f));            // preferir otro carril: fuerza el cambio
+    free = [pick(moving.length ? moving : ok)];
+  } else {                                                           // 1 coche, en el carril donde estaba el jugador
+    const b = Math.random() < 0.9 ? pick(lastFree) : (Math.random() * 3) | 0;
+    free = [0, 1, 2].filter(l => l !== b);
   }
-  const free = (Math.random() * 3) | 0;
-  if (Math.random() < 0.15 + 0.55 * d) return [free];               // 2 coches: un carril libre
-  const blockedLane = (free + 1) % 3;                                // 1 coche: dos carriles libres
-  return [0, 1, 2].filter(l => l !== blockedLane);
+  lastFree = free;
+  return free;
 }
 function spawnRow() {
-  const free = nextFreeLanes();
+  const free = nextFreeLanes(speed * CFG.approachFactor);
   for (let l = 0; l < 3; l++) {
     if (free.includes(l)) continue;
+    if (nitroItem.active && Math.abs(nitroItem.x - CFG.lanes[l]) < 1 && Math.abs(nitroItem.z - CFG.spawnZ) < 25) continue;
     const pool = rivals.filter(r => !r.active);
     if (!pool.length) return;
     const r = pick(pool);
@@ -355,9 +420,56 @@ function spawnRow() {
     r.car.visible = true; r.car.position.set(r.x, 0, r.z);
   }
 }
+function onLap() {
+  lap++;
+  playSfx('nextLap', { vol: 0.9 });
+  $('hLap').textContent = lapText();
+  $('lapNum').textContent = 'VUELTA ' + lap;
+  const pop = $('lapPop'); pop.classList.remove('show'); void pop.offsetWidth; pop.classList.add('show');
+  if (lap >= nitroNextLap && nitroSpawn < 0 && !nitroItem.active) {     // nitro: cada 5-10 vueltas
+    nitroSpawn = rand(2, 6);
+    nitroNextLap = lap + randInt(CFG.nitro.minLaps, CFG.nitro.maxLaps);
+  }
+}
+function spawnNitro() {
+  for (const l of [0, 1, 2].sort(() => Math.random() - 0.5)) {
+    const x = CFG.lanes[l];
+    if (rivals.some(r => r.active && !r.fly && Math.abs(r.x - x) < 1 && Math.abs(r.z - CFG.spawnZ) < 35)) continue;
+    Object.assign(nitroItem, { active: true, x, z: CFG.spawnZ });
+    nitroItem.group.position.set(x, 0, CFG.spawnZ); nitroItem.group.visible = true;
+    return true;
+  }
+  return false;
+}
+function knock(r) {                                    // con nitro: el rival sale volando
+  const side = Math.abs(r.x - px) < 0.3 ? (Math.random() < 0.5 ? -1 : 1) : Math.sign(r.x - px);
+  r.fly = { vx: side * rand(16, 24), vy: rand(9, 13), vz: -rand(8, 16), t: 0, spin: side * rand(6, 10), y: 0 };
+  passed++;
+  if (actx.currentTime - hitSfxAt > 0.25) { hitSfxAt = actx.currentTime; playSfx('crash', { vol: 0.45 }); }
+}
 function crash() {
   state = 'crash'; crashT = 0; crashAudio();
   if (score > best) { best = score; try { localStorage.setItem(CFG.bestKey, String(best)); } catch (e) { /* ignorar */ } }
+}
+
+const camLook = new THREE.Vector3(), camWantPos = new THREE.Vector3(), camWantLook = new THREE.Vector3();
+let camMode = 0;                                     // 0 = persecución · 1 = 3/4 trasera
+try { camMode = localStorage.getItem('nascarRunnerCam') === '1' ? 1 : 0; } catch (e) { /* sin localStorage */ }
+function updateCamera(dt, snap) {
+  const x = px * 0.7;
+  if (camMode === 0) { camWantPos.set(x, 5.2, 10.5); camWantLook.set(px * 0.5, 1.3, -16); }
+  else { camWantPos.set(x + 5.5, 3.6, 8.5); camWantLook.set(x - 1.5, 1.3, -9); }   // detrás y a la derecha (lado del infield, libre de gradas)
+  if (snap) { camera.position.copy(camWantPos); camLook.copy(camWantLook); }
+  else { camera.position.lerp(camWantPos, Math.min(1, dt * 5)); camLook.lerp(camWantLook, Math.min(1, dt * 6)); }
+  camera.lookAt(camLook);
+  const fov = 62 + diffNow() * 10 + 8 * nitroF;
+  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
+}
+function toggleCamera() {
+  camMode ^= 1;
+  try { localStorage.setItem('nascarRunnerCam', String(camMode)); } catch (e) { /* ignorar */ }
+  const h = $('camHint'); h.textContent = 'CAMARA: ' + (camMode ? '3/4 TRASERA' : 'PERSECUCION') + '  [C]';
+  h.classList.remove('show'); void h.offsetWidth; h.classList.add('show');
 }
 
 function update(dt) {
@@ -374,8 +486,7 @@ function update(dt) {
 
   if (state === 'countdown') {                                      // semáforo: el coche espera parado
     ctTime += dt; updateLights();
-    camera.position.set(0, 5.2, 10.5); camera.lookAt(0, 1.3, -16);
-    if (camera.fov !== 62) { camera.fov = 62; camera.updateProjectionMatrix(); }
+    updateCamera(dt);
     if (ctTime >= CFG.countdownGo) launch();
     return;
   }
@@ -383,12 +494,17 @@ function update(dt) {
   if (state === 'playing') {
     elapsed += dt;
     launchT += dt;
-    const lf = Math.min(1, launchT / CFG.launchTime);               // arranque progresivo desde parado
-    speed = (CFG.speedStart + (CFG.speedMax - CFG.speedStart) * d) * (lf * lf * (3 - 2 * lf));
-    if (runH) runH.src.playbackRate.value = 0.85 + 0.5 * Math.min(1, speed / CFG.speedMax);
+    const lf = Math.min(1, launchT / launchDur());                  // arranque: dura lo mismo que accelerate.mp3
+    const ease = 1 - (1 - lf) * (1 - lf);
+    baseSpeed += (CFG.speedStart + (CFG.speedMax - CFG.speedStart) * d - baseSpeed) * Math.min(1, dt * 1.5);   // sube con cada vuelta
+    if (nitroT > 0) nitroT = Math.max(0, nitroT - dt);
+    nitroF += ((nitroT > 0 ? 1 : 0) - nitroF) * Math.min(1, dt * 3);
+    speed = baseSpeed * ease * (1 + (CFG.nitro.speedMul - 1) * nitroF);
+    if (runH) runH.src.playbackRate.value = 0.85 + 0.5 * Math.min(1, speed / (CFG.speedMax * CFG.nitro.speedMul)) + 0.1 * nitroF;
+    if (nitroSpawn >= 0) { nitroSpawn -= dt; if (nitroSpawn < 0) nitroSpawn = spawnNitro() ? -1 : 0.4; }
     dist += speed * dt;
-    spawnTimer -= dt;
-    if (spawnTimer <= 0) { spawnRow(); spawnTimer = CFG.intervalStart - (CFG.intervalStart - CFG.intervalMin) * d; }
+    spawnDist -= speed * CFG.approachFactor * dt;                   // las filas se separan por distancia (no se amontonan al arrancar)
+    if (spawnDist <= 0) { spawnRow(); spawnDist = CFG.rowGapStart + (CFG.rowGapEnd - CFG.rowGapStart) * d; }
   } else {                                                          // crash / over
     speed *= Math.pow(0.02, dt);
     crashT += dt;
@@ -409,17 +525,35 @@ function update(dt) {
   const approach = speed * CFG.approachFactor;
   for (const r of rivals) {
     if (!r.active) continue;
+    if (r.fly) {                                                    // rival lanzado por el nitro
+      const f = r.fly; f.t += dt; f.vy -= 30 * dt; f.y = Math.max(0, f.y + f.vy * dt);
+      r.x += f.vx * dt; r.z += (f.vz + approach) * dt;
+      r.car.position.set(r.x, f.y, r.z); r.car.rotation.z += f.spin * dt; r.car.rotation.x += f.spin * 0.5 * dt;
+      if (f.t > 1.4) { r.active = false; r.fly = null; r.car.visible = false; r.car.rotation.set(0, 0, 0); }
+      continue;
+    }
     r.z += approach * dt; r.car.position.z = r.z;
     if (!r.passed && r.z > 4) { r.passed = true; passed++; }
     if (r.z > CFG.despawnZ) { r.active = false; r.car.visible = false; continue; }
-    if (state === 'playing' && Math.abs(r.z) < CFG.hitZ && Math.abs(r.x - px) < CFG.hitX) crash();
+    if (state === 'playing' && Math.abs(r.z) < CFG.hitZ && Math.abs(r.x - px) < CFG.hitX) { if (nitroT > 0) knock(r); else crash(); }
   }
+
+  if (nitroItem.active) {                                           // objeto nitro: gira, flota y se recoge al tocarlo
+    nitroItem.z += approach * dt; nitroItem.group.position.z = nitroItem.z;
+    nitroItem.mesh.rotation.y += dt * 3; nitroItem.mesh.position.y = 0.7 + Math.sin(performance.now() / 250) * 0.2;
+    if (nitroItem.z > CFG.despawnZ) { nitroItem.active = false; nitroItem.group.visible = false; }
+    else if (state === 'playing' && Math.abs(nitroItem.z) < 2.6 && Math.abs(nitroItem.x - px) < 2.0) {
+      nitroT = CFG.nitro.duration; nitroItem.active = false; nitroItem.group.visible = false;
+    }
+  }
+  const nitroOn = nitroT > 0;                                       // aura azul claro (parpadea en el último 1.5 s)
+  aura.visible = auraGlow.visible = nitroOn && (nitroT > 1.5 || ((nitroT * 8) | 0) % 2 === 0);
+  aura.material.opacity = 0.32 + 0.14 * Math.sin(performance.now() / 80);
+  $('nitroBar').classList.toggle('hidden', !nitroOn);
+  if (nitroOn) $('nitroFill').style.width = (100 * nitroT / CFG.nitro.duration) + '%';
   score = Math.floor(dist) + passed * 25;
 
-  camera.position.x += (px * 0.7 - camera.position.x) * Math.min(1, dt * 5);
-  camera.position.y = 5.2; camera.position.z = 10.5;
-  camera.lookAt(px * 0.5, 1.3, -16);
-  const fov = 62 + d * 10; if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  updateCamera(dt);
 
   if (state === 'playing') {
     $('hScore').textContent = score;
@@ -436,7 +570,7 @@ function updateLights() {
   [...$('lights').children].forEach((el, i) => el.classList.toggle('on', i < on));
 }
 function launch() {
-  state = 'playing'; launchT = 0; spawnTimer = 0.8;
+  state = 'playing'; launchT = 0; spawnDist = 20;
   $('lights').classList.add('go');
   launchAudio();
   setTimeout(() => show('lights', false), 1500);
@@ -474,6 +608,7 @@ addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === 'escape') { togglePause(); return; }
   if ((state === 'menu' || state === 'over') && (k === 'enter' || k === ' ')) { startGame(); return; }
+  if (k === 'c' && (state === 'playing' || state === 'countdown' || state === 'crash')) { toggleCamera(); return; }
   if (state !== 'playing') return;
   if (k === 'arrowleft' || k === 'a') laneIdx = Math.max(0, laneIdx - 1);
   if (k === 'arrowright' || k === 'd') laneIdx = Math.min(2, laneIdx + 1);
