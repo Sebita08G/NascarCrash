@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NASCAR INFINITE RUNNER</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud" class="hidden">
+  <div class="box"><span>SCORE</span><b id="hScore">0</b></div>
+  <div class="box"><span>DIST</span><b id="hDist">0 m</b></div>
+  <div class="box"><span>SPEED</span><b id="hSpeed">0 km/h</b></div>
+  <div class="box"><span>BEST</span><b id="hBest">0</b></div>
+</div>
+
+<div id="menu" class="screen">
+  <h1>NASCAR<br><em>INFINITE RUNNER</em></h1>
+  <div class="bottom">
+    <button id="btnStart">START GAME</button>
+    <p>&larr; &rarr; / A D : cambiar de carril &nbsp;|&nbsp; ESC : pausa</p>
+  </div>
+</div>
+
+<div id="pause" class="screen hidden dim">
+  <h2>PAUSA</h2>
+  <button id="btnResume">RESUME</button>
+  <p>ESC para continuar</p>
+</div>
+
+<div id="over" class="screen hidden dim">
+  <h2 class="red">GAME OVER</h2>
+  <p class="big">SCORE <b id="oScore">0</b></p>
+  <p class="big">BEST <b id="oBest">0</b></p>
+  <button id="btnRestart">RESTART</button>
+</div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>
