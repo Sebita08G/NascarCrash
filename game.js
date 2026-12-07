@@ -22,14 +22,14 @@ const CFG = {
   tileCount: 7,            // 1 pieza detrás del jugador + 6 por delante
   course1Every: 11,        // 1 pieza con meta + 10 piezas normales
   lanes: [-3, 0, 3],
-  // Velocidad en unidades/s; el HUD muestra km/h = unidades x 3.2. Vuelta 1: 210 km/h -> vuelta 20 (y después): 340 km/h
-  speedStart: 210 / 3.2, speedMax: 340 / 3.2,
+  // Velocidad en unidades/s; el HUD muestra km/h = unidades x 3.2. Vuelta 1: 210 km/h -> vuelta 25 (y después): 350 km/h
+  speedStart: 210 / 3.2, speedMax: 350 / 3.2,
   approachFactor: 0.6,
   spawnZ: -220, despawnZ: 20,
   rowGapStart: 26, rowGapEnd: 20,   // distancia entre filas de obstáculos (más corta = más coches por segundo)
   rivalPool: 32,
-  maxLaps: 20,             // la dificultad (velocidad y coches) sube con cada vuelta hasta la vuelta 20
-  nitro: { minLaps: 5, maxLaps: 7, duration: 8, speedMul: 1.35 },   // aparece cada 5-10 vueltas; dura 8 s
+  maxLaps: 25,             // la dificultad (velocidad y coches) sube con cada vuelta hasta la vuelta 25
+  nitro: { minLaps: 5, maxLaps: 7, duration: 8, speedMul: 1.35 },   // aparece cada 5-7 vueltas; dura 8 s
   pixelScale: 1,           // 0.5 = más pixelado; 1 = resolución nativa
   hitX: 1.9, hitZ: 3.1,
   rivalHues: [40, 110, 170, 210, 260, 310],        // variantes de color de los rivales

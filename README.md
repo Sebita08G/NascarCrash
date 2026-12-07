@@ -31,7 +31,7 @@ Reglas que el código asume (ajustables en `CFG`):
 
 ## Vueltas, dificultad y nitro
 - **Vueltas:** cada vez que cruzas la línea de meta (pieza `course1`) suena `next_lap.ogg`, aparece "GENIAL" con el número de vuelta y sube la dificultad. La línea de salida no cuenta.
-- **Dificultad:** velocidad y número de coches suben con cada vuelta hasta la **vuelta 20** (`CFG.maxLaps`): de **210 km/h** (vuelta 1) a **340 km/h** (vuelta 20 en adelante), `speedStart`/`speedMax`. Las filas de obstáculos (`rowGapStart`/`rowGapEnd`) bloquean el carril donde está el jugador y cada vuelta hay más filas de 2 coches, así que hay que cambiar de carril constantemente; siempre queda un carril libre y alcanzable.
+- **Dificultad:** velocidad y número de coches suben con cada vuelta hasta la **vuelta 25** (`CFG.maxLaps`): de **210 km/h** (vuelta 1) a **350 km/h** (vuelta 25 en adelante), `speedStart`/`speedMax`. Las filas de obstáculos (`rowGapStart`/`rowGapEnd`) bloquean el carril donde está el jugador y cada vuelta hay más filas de 2 coches, así que hay que cambiar de carril constantemente; siempre queda un carril libre y alcanzable.
 - **Nitro** (`assets/environment/nitro.gltf`): aparece cada 5-7 vueltas (`CFG.nitro`) en un carril aleatorio. Al recogerlo, 8 s de inmunidad con aura azul claro, +35 % de velocidad y los rivales que toques salen volando (+25 puntos cada uno).
 - **Motor:** `idle` en bucle antes de salir → `accelerate` completo (el arranque dura lo mismo que el sonido) → `running` en bucle.
 - **Música:** `music2` tiene un multiplicador de volumen propio (`CFG.musicGain`).
