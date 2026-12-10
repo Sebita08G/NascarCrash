@@ -46,7 +46,7 @@ const CFG = {
   },
   music: {
     sunny: ['assets/music/music1.ogg', 'assets/music/music4.ogg'],
-    rain: ['assets/music/music2.ogg', 'assets/music/music3.ogg']
+    rain: ['assets/music/music2.ogg', 'assets/music/music3.ogg', 'assets/music/music5.ogg']
   }
 };
 
