@@ -403,12 +403,7 @@ function tintedMap(src, deg) {
 
 const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 });
 const shadowGeo = new THREE.PlaneGeometry(2.8, 4.0).rotateX(-Math.PI / 2);
-function makeCar(mat) {
-  const g = new THREE.Group();
-  g.add(new THREE.Mesh(carGeo, mat));
-  const s = new THREE.Mesh(shadowGeo, shadowMat); s.position.y = 0.03; g.add(s);
-  return g;
-}
+
 
 // ---------- Circuito infinito: piezas recicladas ----------
 const tiles = []; let tileN = 0;
@@ -896,6 +891,7 @@ btn.disabled = true; btn.textContent = 'CARGANDO...';
 Promise.all([loadAll(), loadAudio()]).then(() => {
   buildWorld(); resetGame(); state = 'menu';
   btn.disabled = false; btn.textContent = 'START GAME';
+  initCarSelection();
 }).catch(err => {
   console.error('Error cargando modelos:', err);
   btn.textContent = 'ERROR AL CARGAR MODELOS';
