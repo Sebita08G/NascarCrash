@@ -120,7 +120,7 @@ async function loadAll() {
     const wrapper = new THREE.Group();
     wrapper.add(root);
     wrapper.position.set(-center.x * S, -bounds.min.y * S, -center.z * S);
-    wrapper.scale.setScalar(S);
+    wrapper.scale.setScalar(S);\n    if (index === 2) wrapper.rotation.y = Math.PI; // la camioneta exportada mira hacia +Z
     const wheels = [];
     root.traverse(node => {
       if (node.name && /wheel/i.test(node.name)) wheels.push(node);
