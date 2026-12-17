@@ -10,7 +10,7 @@ Los módulos ES y los `.gltf` necesitan un servidor HTTP (no vale abrir `index.h
 ## Modelos
 | Archivo | Uso |
 |---|---|
-| `assets/cars/player.gltf` | Coche del jugador y de los rivales (los rivales son variantes de color del mismo modelo) |
+| `assets/cars/player.gltf` | Nascar Car: primera opción del jugador y modelo base de los rivales |\n| `assets/cars/mcqueen.gltf` | Rayo McQueen: segunda opción del jugador |\n| `assets/cars/truck.gltf` | Camioneta: tercera opción del jugador |
 | `assets/environment/course1.gltf` | Pieza de pista **con línea de meta** (1 de cada 11) |
 | `assets/environment/course2.gltf` | Pieza de pista normal (10 de cada 11) |
 
@@ -20,7 +20,7 @@ Reglas que el código asume (ajustables en `CFG`):
 - Escala: 1 unidad de Blockbench = 3.2 unidades de juego (`modelScale`).
 - Coche: morro hacia **-Z**. Si tu próximo modelo mira al otro lado, gira la geometría 180° en `loadAll()`.
 - Pista: 15.5 unidades de largo en Z, carretera de 2.8 de ancho centrada en x≈0.025 y asfalto a y=0.0625 (`roadCenterX`, `roadTopY`, `tileLen`). Las dos piezas deben tener el mismo largo para encajar.
-- Los modelos se fusionan en una sola malla al cargar (1 draw call por pieza o coche).
+- Los coches conservan la jerarquía glTF para mantener las ruedas como pivotes independientes y animarlas al conducir. El menú inicial permite elegir Nascar Car, Rayo McQueen o Camioneta. Los rivales siguen usando el Nascar Car con variantes de color.
 
 ## Clima y audio
 - **Clima:** al pulsar START/RESTART hay un 50 % de probabilidad de lluvia (`CFG.rainChance`). Con lluvia: gotas pixeladas (palos de 1 px), cielo y niebla azul marino, luz más tenue y un filtro azul oscuro (`#tint` en `style.css`).
