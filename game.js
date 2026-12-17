@@ -9,7 +9,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const CFG = {
   models: {
-    car: 'assets/cars/player.gltf',
+    cars: ['assets/cars/player.gltf', 'assets/cars/mcqueen.gltf', 'assets/cars/truck.gltf'],
     course1: 'assets/environment/course1.gltf',   // pista con línea de meta
     course2: 'assets/environment/course2.gltf',   // pista normal
     nitro: 'assets/environment/nitro.gltf'        // objeto nitro
@@ -100,33 +100,275 @@ function bake(root, post) {
 }
 const lambert = map => new THREE.MeshLambertMaterial({ map, alphaTest: 0.05, side: THREE.DoubleSide });
 
-let carGeo, carMap, course = {}, nitroGeo, nitroMat;
+let carAssets = [], course = {}, nitroGeo, nitroMat;
+let selectedCar = 0;
 async function loadAll() {
   const loader = new GLTFLoader();
-  const [car, c1, c2, nit] = await Promise.all([CFG.models.car, CFG.models.course1, CFG.models.course2, CFG.models.nitro].map(u => loader.loadAsync(u)));
+  const [cars, c1, c2, nit] = await Promise.all([
+    Promise.all(CFG.models.cars.map(url => loader.loadAsync(url))),
+    loader.loadAsync(CFG.models.course1), loader.loadAsync(CFG.models.course2),
+    loader.loadAsync(CFG.models.nitro)
+  ]);
   const S = CFG.modelScale;
 
-  // Coche: centrado en x/z, ruedas apoyadas en y=0, morro hacia -Z
-  const b = bake(car.scene, g => {
-    g.computeBoundingBox();
-    const bb = g.boundingBox;
-    g.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
-    g.scale(S, S, S);
+  // Conservamos la jerarquía glTF: las ruedas siguen siendo pivotes independientes.
+  carAssets = cars.map((gltf, index) => {
+    const root = gltf.scene;
+    root.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(root);
+    const center = bounds.getCenter(new THREE.Vector3());
+    const wrapper = new THREE.Group();
+    wrapper.add(root);
+    wrapper.position.set(-center.x * S, -bounds.min.y * S, -center.z * S);
+    wrapper.scale.setScalar(S);
+    const wheels = [];
+    root.traverse(node => {
+      if (node.name && /wheel/i.test(node.name)) wheels.push(node);
+      if (node.isMesh) {
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        mats.forEach(mat => {
+          if (mat.map) {
+            mat.map.minFilter = mat.map.magFilter = THREE.NearestFilter;
+            mat.map.needsUpdate = true;
+          }
+          mat.side = THREE.DoubleSide;
+        });
+      }
+    });
+    const map = (() => {
+      let found = null;
+      root.traverse(o => { if (!found && o.isMesh) found = (Array.isArray(o.material) ? o.material[0] : o.material)?.map || null; });
+      return found;
+    })();
+    return { root: wrapper, wheels, map, name: ['Nascar Car', 'Rayo McQueen', 'Camioneta'][index] };
   });
-  carGeo = b.geometry; carMap = b.map;
-  carMap.minFilter = carMap.magFilter = THREE.NearestFilter;
 
-  // Pistas: carretera centrada en x=0 y asfalto en y=0
   [['course1', c1], ['course2', c2]].forEach(([name, gltf]) => {
     const r = bake(gltf.scene, g => { g.translate(-CFG.roadCenterX, -CFG.roadTopY, 0); g.scale(S, S, S); });
     r.map.generateMipmaps = true;
-    r.map.minFilter = THREE.NearestMipmapLinearFilter;      // nítido de cerca, sin parpadeo de lejos
+    r.map.minFilter = THREE.NearestMipmapLinearFilter;
     r.map.magFilter = THREE.NearestFilter;
     r.map.needsUpdate = true;
     course[name] = { geo: r.geometry, mat: lambert(r.map) };
   });
 
-  // Nitro: centrado en x/z y apoyado en y=0 (se dibuja sin iluminación para que brille)
+  const n = bake(nit.scene, g => {
+    g.computeBoundingBox(); const bb = g.boundingBox;
+    g.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2); g.scale(S, S, S);
+  });
+  n.map.minFilter = n.map.magFilter = THREE.NearestFilter;
+  nitroGeo = n.geometry;
+  nitroMat = new THREE.MeshBasicMaterial({ map: n.map, alphaTest: 0.05, side: THREE.DoubleSide });
+}
+
+// Variante de color del coche (rota el tono de los píxeles con color; negros y grises no cambian)
+function tintedMap(src, deg) {
+  const img = src.image, c = document.createElement('canvas');
+  c.width = img.width; c.height = img.height;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+  const id = g.getImageData(0, 0, c.width, c.height), p = id.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const r = p[i] / 255, gg = p[i + 1] / 255, b = p[i + 2] / 255;
+    const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), d = mx - mn;
+    if (!mx || d / mx < 0.25) continue;
+    let h = mx === r ? ((gg - b) / d) % 6 : mx === gg ? (b - r) / d + 2 : (r - gg) / d + 4;
+    h = ((h * 60 + deg) % 360 + 360) % 360;
+    const v = mx, s = d / mx, cc = v * s, x = cc * (1 - Math.abs((h / 60) % 2 - 1)), m = v - cc;
+    const rgb = h < 60 ? [cc, x, 0] : h < 120 ? [x, cc, 0] : h < 180 ? [0, cc, x] : h < 240 ? [0, x, cc] : h < 300 ? [x, 0, cc] : [cc, 0, x];
+    p[i] = (rgb[0] + m) * 255; p[i + 1] = (rgb[1] + m) * 255; p[i + 2] = (rgb[2] + m) * 255;
+  }
+  g.putImageData(id, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.flipY = false; t.colorSpace = THREE.SRGBColorSpace;      // mismas convenciones que glTF
+  t.minFilter = t.magFilter = THREE.NearestFilter; t.generateMipmaps = false;
+  return t;
+}
+
+const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 });
+const shadowGeo = new THREE.PlaneGeometry(2.8, 4.0).rotateX(-Math.PI / 2);
+function makeCar(assetIndex = 0, mapOverride = null) {
+  const g = new THREE.Group();
+  const visual = carAssets[assetIndex].root.clone(true);
+  if (mapOverride) visual.traverse(o => {
+    if (o.isMesh) o.material = new THREE.MeshLambertMaterial({ map: mapOverride, alphaTest: 0.05, side: THREE.DoubleSide });
+  });
+  g.add(visual);
+  const wheels = [];
+  visual.traverse(o => { if (o.name && /wheel/i.test(o.name)) wheels.push(o); });
+  const s = new THREE.Mesh(shadowGeo, shadowMat); s.position.y = 0.03; g.add(s);
+  g.userData.wheels = wheels;
+  g.userData.visual = visual;
+  return g;
+}
+function spinWheels(car, dt, speedFactor = 1) {
+  if (!car?.userData?.wheels) return;
+  for (const wheel of car.userData.wheels) wheel.rotation.x += dt * 13 * speedFactor;
+}
+function makeAura(car) {
+  const auraGroup = car.userData.visual.clone(true);
+  auraGroup.traverse(o => {
+    if (o.isMesh) o.material = new THREE.MeshBasicMaterial({
+      color: 0x7fd8ff, transparent: true, opacity: 0.38,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
+    });
+  });
+  auraGroup.scale.set(1.16, 1.2, 1.1);
+  auraGroup.visible = false;
+  return auraGroup;
+}mport * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+/* ============================================================
+   NASCAR INFINITE RUNNER — modelos propios (Blockbench / glTF)
+   assets/cars/player.gltf · assets/environment/course1.gltf (con meta) · course2.gltf
+   ============================================================ */
+
+const CFG = {
+  models: {
+    cars: ['assets/cars/player.gltf', 'assets/cars/mcqueen.gltf', 'assets/cars/truck.gltf'],
+    course1: 'assets/environment/course1.gltf',   // pista con línea de meta
+    course2: 'assets/environment/course2.gltf',   // pista normal
+    nitro: 'assets/environment/nitro.gltf'        // objeto nitro
+  },
+  // Escala: 1 unidad de Blockbench = 3.2 unidades de juego (la carretera de 2.8 ud pasa a ~9 y cada carril a ~3)
+  modelScale: 3.2,
+  roadCenterX: 0.025,      // centro de la carretera en el modelo de pista
+  roadTopY: 0.0625,        // altura del asfalto en el modelo de pista
+  tileLen: 15.5 * 3.2,     // largo de una pieza de pista (z de -7.75 a 7.75)
+  tileCount: 7,            // 1 pieza detrás del jugador + 6 por delante
+  course1Every: 11,        // 1 pieza con meta + 10 piezas normales
+  lanes: [-3, 0, 3],
+  // Velocidad en unidades/s; el HUD muestra km/h = unidades x 3.2. Vuelta 1: 210 km/h -> vuelta 25 (y después): 350 km/h
+  speedStart: 210 / 3.2, speedMax: 350 / 3.2,
+  approachFactor: 0.6,
+  spawnZ: -220, despawnZ: 20,
+  rowGapStart: 26, rowGapEnd: 20,   // distancia entre filas de obstáculos (más corta = más coches por segundo)
+  rivalPool: 32,
+  maxLaps: 25,             // la dificultad (velocidad y coches) sube con cada vuelta hasta la vuelta 25
+  nitro: { minLaps: 5, maxLaps: 7, duration: 8, speedMul: 1.35 },   // aparece cada 5-7 vueltas; dura 8 s
+  pixelScale: 1,           // 0.5 = más pixelado; 1 = resolución nativa
+  hitX: 1.9, hitZ: 3.1,
+  rivalHues: [40, 110, 170, 210, 260, 310],        // variantes de color de los rivales
+  bestKey: 'nascarRunnerBest',
+  rainChance: 0.5, rainDrops: 260,
+  countdownGo: 3.0,        // los 3 pulsos del semáforo suenan en 0 s, 1 s y 2 s; la luz verde en 3 s
+  launchTime: 4,           // respaldo si accelerate.mp3 no carga; normalmente el arranque dura lo mismo que accelerate (15 s)
+  musicVol: 0.45,
+  musicGain: { 'music2.ogg': 2.0, 'music4.ogg': 1.3 },     // multiplicador por pista (music2 sonaba ~6 dB más baja)
+  sfx: {
+    countdown: 'assets/sounds/countdown.mp3', start: 'assets/sounds/start.mp3', idle: 'assets/sounds/idle.mp3',
+    accelerate: 'assets/sounds/accelerate.mp3', running: 'assets/sounds/running.mp3', crash: 'assets/sounds/crash.mp3',
+    nextLap: 'assets/sounds/next_lap.ogg'
+  },
+  music: {
+    sunny: ['assets/music/music1.ogg', 'assets/music/music4.ogg'],
+    rain: ['assets/music/music2.ogg', 'assets/music/music3.ogg', 'assets/music/music5.ogg']
+  }
+};
+
+const $ = id => document.getElementById(id);
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[(Math.random() * arr.length) | 0];
+const randInt = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+
+// ---------- Renderer / escena ----------
+const canvas = $('game');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'low-power' });
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x58b4ff);
+scene.fog = new THREE.Fog(0x9ad4ff, 80, 230);
+const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 400);
+const hemi = new THREE.HemisphereLight(0xffffff, 0xaaaaaa, 0.7 * Math.PI);   // x PI: three r155+ ya no usa luces "legacy"
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 0.4 * Math.PI);
+sun.position.set(6, 12, 8);
+scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(900, 1200).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x358408 }));
+ground.position.set(0, -0.3, -300);
+scene.add(ground);
+
+function resize() {
+  renderer.setPixelRatio(1);
+  renderer.setSize(Math.floor(innerWidth * CFG.pixelScale), Math.floor(innerHeight * CFG.pixelScale), false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------- Carga de modelos glTF ----------
+// Une todas las mallas del modelo en UNA sola geometría (1 draw call), con transformaciones aplicadas.
+function bake(root, post) {
+  root.updateMatrixWorld(true);
+  const geos = []; let srcMat = null;
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry.clone();
+    g.applyMatrix4(o.matrixWorld);
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+    geos.push(g); srcMat = srcMat || o.material;
+  });
+  const geometry = mergeGeometries(geos, false);
+  geos.forEach(g => g.dispose());
+  post(geometry);
+  geometry.computeBoundingSphere();
+  return { geometry, map: srcMat.map };
+}
+const lambert = map => new THREE.MeshLambertMaterial({ map, alphaTest: 0.05, side: THREE.DoubleSide });
+
+let carAssets = [], course = {}, nitroGeo, nitroMat;
+let selectedCar = 0;
+async function loadAll() {
+  const loader = new GLTFLoader();
+  const [cars, c1, c2, nit] = await Promise.all([
+    Promise.all(CFG.models.cars.map(url => loader.loadAsync(url))),
+    loader.loadAsync(CFG.models.course1), loader.loadAsync(CFG.models.course2),
+    loader.loadAsync(CFG.models.nitro)
+  ]);
+  const S = CFG.modelScale;
+
+  // Conservamos la jerarquía glTF: las ruedas siguen siendo pivotes independientes.
+  carAssets = cars.map((gltf, index) => {
+    const root = gltf.scene;
+    root.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(root);
+    const center = bounds.getCenter(new THREE.Vector3());
+    const wrapper = new THREE.Group();
+    wrapper.add(root);
+    wrapper.position.set(-center.x * S, -bounds.min.y * S, -center.z * S);
+    wrapper.scale.setScalar(S);
+    const wheels = [];
+    root.traverse(node => {
+      if (node.name && /wheel/i.test(node.name)) wheels.push(node);
+      if (node.isMesh) {
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        mats.forEach(mat => {
+          if (mat.map) {
+            mat.map.minFilter = mat.map.magFilter = THREE.NearestFilter;
+            mat.map.needsUpdate = true;
+          }
+          mat.side = THREE.DoubleSide;
+        });
+      }
+    });
+    const map = (() => {
+      let found = null;
+      root.traverse(o => { if (!found && o.isMesh) found = (Array.isArray(o.material) ? o.material[0] : o.material)?.map || null; });
+      return found;
+    })();
+    return { root: wrapper, wheels, map, name: ['Nascar Car', 'Rayo McQueen', 'Camioneta'][index] };
+  });
+
+  [['course1', c1], ['course2', c2]].forEach(([name, gltf]) => {
+    const r = bake(gltf.scene, g => { g.translate(-CFG.roadCenterX, -CFG.roadTopY, 0); g.scale(S, S, S); });
+    r.map.generateMipmaps = true;
+    r.map.minFilter = THREE.NearestMipmapLinearFilter;
+    r.map.magFilter = THREE.NearestFilter;
+    r.map.needsUpdate = true;
+    course[name] = { geo: r.geometry, mat: lambert(r.map) };
+  });
+
   const n = bake(nit.scene, g => {
     g.computeBoundingBox(); const bb = g.boundingBox;
     g.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2); g.scale(S, S, S);
@@ -202,7 +444,7 @@ function buildWorld() {
     const m = new THREE.Mesh(course.course2.geo, course.course2.mat); scene.add(m); tiles.push(m);
   }
   layoutTiles();
-  player = makeCar(lambert(carMap)); scene.add(player);
+  player = makeCar(selectedCar); scene.add(player);
   // Aura azul claro del nitro: copia del coche con brillo aditivo + resplandor en el suelo
   aura = new THREE.Mesh(carGeo, new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false }));
   aura.scale.set(1.16, 1.2, 1.1); aura.visible = false; player.add(aura);
@@ -477,7 +719,7 @@ function update(dt) {
   const d = diffNow();
   if (state === 'menu') {
     menuT += dt; scrollRoad(14 * dt);
-    player.rotation.set(0, 0, 0); player.position.set(0, 0, 0);
+    player.rotation.set(0, 0, 0); player.position.set(0, 0, 0); spinWheels(player, dt, 0.35);
     camera.position.set(Math.sin(menuT * 0.6) * 8, 3.2, Math.cos(menuT * 0.6) * 8);
     camera.lookAt(0, 1, 0); camera.fov = 55; camera.updateProjectionMatrix();
     return;
@@ -519,7 +761,7 @@ function update(dt) {
     px += (target - px) * Math.min(1, dt * 12);
     player.position.x = px;
     player.rotation.y = (px - target) * 0.18;
-    player.rotation.z = (px - target) * 0.05;
+    player.rotation.z = (px - target) * 0.05;\n    spinWheels(player, dt, speed / CFG.speedStart);
   }
 
   const approach = speed * CFG.approachFactor;
@@ -528,11 +770,11 @@ function update(dt) {
     if (r.fly) {                                                    // rival lanzado por el nitro
       const f = r.fly; f.t += dt; f.vy -= 30 * dt; f.y = Math.max(0, f.y + f.vy * dt);
       r.x += f.vx * dt; r.z += (f.vz + approach) * dt;
-      r.car.position.set(r.x, f.y, r.z); r.car.rotation.z += f.spin * dt; r.car.rotation.x += f.spin * 0.5 * dt;
+      r.car.position.set(r.x, f.y, r.z); spinWheels(r.car, dt, 1.5); r.car.rotation.z += f.spin * dt; r.car.rotation.x += f.spin * 0.5 * dt;
       if (f.t > 1.4) { r.active = false; r.fly = null; r.car.visible = false; r.car.rotation.set(0, 0, 0); }
       continue;
     }
-    r.z += approach * dt; r.car.position.z = r.z;
+    r.z += approach * dt; r.car.position.z = r.z; spinWheels(r.car, dt, Math.max(0.5, approach / CFG.speedStart));
     if (!r.passed && r.z > 4) { r.passed = true; passed++; }
     if (r.z > CFG.despawnZ) { r.active = false; r.car.visible = false; continue; }
     if (state === 'playing' && Math.abs(r.z) < CFG.hitZ && Math.abs(r.x - px) < CFG.hitX) { if (nitroT > 0) knock(r); else crash(); }
@@ -548,7 +790,7 @@ function update(dt) {
   }
   const nitroOn = nitroT > 0;                                       // aura azul claro (parpadea en el último 1.5 s)
   aura.visible = auraGlow.visible = nitroOn && (nitroT > 1.5 || ((nitroT * 8) | 0) % 2 === 0);
-  aura.material.opacity = 0.32 + 0.14 * Math.sin(performance.now() / 80);
+  aura.traverse(o => { if (o.isMesh && o.material) o.material.opacity = 0.32 + 0.14 * Math.sin(performance.now() / 80); });
   $('nitroBar').classList.toggle('hidden', !nitroOn);
   if (nitroOn) $('nitroFill').style.width = (100 * nitroT / CFG.nitro.duration) + '%';
   score = Math.floor(dist) + passed * 25;
@@ -561,6 +803,29 @@ function update(dt) {
     $('hSpeed').textContent = Math.round(speed * 3.2) + ' km/h';
     $('hBest').textContent = Math.max(best, score);
   }
+}
+
+function chooseCar(index) {
+  if (state !== 'menu' || !carAssets[index]) return;
+  selectedCar = index;
+  if (player) {
+    scene.remove(player);
+    player = makeCar(selectedCar);
+    scene.add(player);
+    aura = makeAura(player); player.add(aura);
+    auraGlow.visible = false;
+    resetGame();
+  }
+  document.querySelectorAll('.car-option').forEach((el, i) => el.classList.toggle('selected', i === index));
+  $('selectedCarName').textContent = carAssets[index].name;
+}
+function initCarSelection() {
+  const names = ['NASCAR CAR', 'RAYO MCQUEEN', 'CAMIONETA'];
+  document.querySelectorAll('.car-option').forEach((el, i) => {
+    el.querySelector('b').textContent = names[i];
+    el.onclick = () => chooseCar(i);
+  });
+  chooseCar(selectedCar);
 }
 
 // ---------- Pantallas / entrada ----------
@@ -584,7 +849,7 @@ function startGame() {
   $('lights').classList.remove('go'); show('lights', true); updateLights();
   cdH = playSfx('countdown', { vol: 0.9 });
   idleH = playSfx('idle', { vol: 0.5, loop: true });
-  show('menu', false); show('over', false); show('pause', false); show('hud', true);
+  show('menu', false); show('carSelect', false); show('over', false); show('pause', false); show('hud', true);
 }
 function showOver() {
   state = 'over';
@@ -600,7 +865,7 @@ function togglePause() {
     actx.resume(); if (musicEl) musicEl.play().catch(() => {});
   }
 }
-$('btnStart').onclick = startGame;
+$('btnStart').onclick = startGame;\n$('btnRestart').onclick = startGame;
 $('btnRestart').onclick = startGame;
 $('btnResume').onclick = togglePause;
 addEventListener('keydown', e => {
