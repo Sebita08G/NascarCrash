@@ -51,3 +51,14 @@ button:disabled { opacity: .6; cursor: wait; }
 #camHint { position: fixed; left: 14px; bottom: 14px; font-size: 14px; letter-spacing: 2px; color: #fff; text-shadow: 2px 2px 0 #000; background: rgba(0,0,40,.7); border: 3px solid var(--yellow); padding: 6px 12px; opacity: 0; pointer-events: none; }
 #camHint.show { animation: camHint 1.6s linear forwards; }
 @keyframes camHint { 0% { opacity: 0; } 10% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+
+/* Selector de vehículos */
+#carSelect { width:min(940px,94vw); margin:auto; display:flex; flex-direction:column; align-items:center; gap:14px; }
+#carSelect h2 { font-size:clamp(20px,3vw,34px); color:var(--yellow); }
+.car-options { display:flex; justify-content:center; gap:12px; width:100%; }
+.car-option { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; gap:8px; padding:14px 10px; font-size:clamp(13px,1.8vw,20px); border-color:#777; background:rgba(5,10,35,.9); color:#fff; box-shadow:4px 4px 0 #000; }
+.car-option span { font-family:Arial,sans-serif; font-size:11px; letter-spacing:1px; color:#bbb; }
+.car-option.selected { border-color:var(--yellow); background:#26356b; color:var(--yellow); transform:translateY(-3px); }
+#carSelect p { font-size:12px; }
+#carSelect strong { color:var(--yellow); }
+@media(max-width:620px) { .car-options { flex-direction:column; max-width:360px; } .car-option { padding:9px; } #menu { padding:3vh 0 5vh; } }
