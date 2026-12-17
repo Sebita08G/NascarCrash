@@ -9,7 +9,6 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const CFG = {
   models: {
-    cars: ['assets/cars/player.gltf', 'assets/cars/mcqueen.gltf', 'assets/cars/truck.gltf'],
     course1: 'assets/environment/course1.gltf',   // pista con línea de meta
     course2: 'assets/environment/course2.gltf',   // pista normal
     nitro: 'assets/environment/nitro.gltf'        // objeto nitro
@@ -31,7 +30,16 @@ const CFG = {
   maxLaps: 25,             // la dificultad (velocidad y coches) sube con cada vuelta hasta la vuelta 25
   nitro: { minLaps: 5, maxLaps: 7, duration: 8, speedMul: 1.35 },   // aparece cada 5-7 vueltas; dura 8 s
   pixelScale: 1,           // 0.5 = más pixelado; 1 = resolución nativa
-  hitX: 1.9, hitZ: 3.1,
+  // Vehículos jugables. scale: 1 unidad de Blockbench = scale unidades de juego (carril = 3 ud; carretera = 9 ud).
+  // yaw: giro del modelo para que el morro mire a -Z (la camioneta se exportó mirando a +Z).
+  vehicles: [
+    { name: 'NASCAR CAR', url: 'assets/cars/player.gltf', scale: 4.2, yaw: 0 },          // ~2.4 de ancho x 4.3 de largo
+    { name: 'RAYO MCQUEEN', url: 'assets/cars/mcqueen.gltf', scale: 4.2, yaw: 0 },
+    { name: 'CAMIONETA', url: 'assets/cars/truck.gltf', scale: 2.1, yaw: Math.PI }        // ~2.2 de cuerpo x 4.5 de largo
+  ],
+  vehicleKey: 'nascarRunnerVehicle',
+  wheelSpinMax: 22,        // rad/s máx. de giro visual de las ruedas (más rápido parpadea por el efecto estroboscópico)
+  mcqueen: { minLaps: 5, maxLaps: 10, pool: 2 },   // Rayo McQueen como obstáculo: 1 coche cada 5-10 vueltas
   rivalHues: [40, 110, 170, 210, 260, 310],        // variantes de color de los rivales
   bestKey: 'nascarRunnerBest',
   rainChance: 0.5, rainDrops: 260,
@@ -100,48 +108,54 @@ function bake(root, post) {
 }
 const lambert = map => new THREE.MeshLambertMaterial({ map, alphaTest: 0.05, side: THREE.DoubleSide });
 
+// Vehículo: cuerpo fusionado en una malla + ruedas separadas. Cada rueda se centra en SU propio centro
+// (en los glTF de Blockbench el pivote del grupo "wheel_*" no coincide con el centro de la rueda, por eso
+// girar el nodo directamente hacía que las ruedas "orbitaran").
+function bakeVehicle(root, ts, yaw) {
+  root.updateMatrixWorld(true);
+  const parts = [], wheels = []; let map = null;
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    map = map || o.material.map;
+    const g = o.geometry.clone(); g.applyMatrix4(o.matrixWorld); g.rotateY(yaw);
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+    g.computeBoundingBox();
+    let n = o.parent, isWheel = false;
+    while (n && n !== root) { if (/wheel/i.test(n.name)) { isWheel = true; break; } n = n.parent; }
+    (isWheel ? wheels : parts).push({ g, name: o.name, bb: g.boundingBox.clone() });
+  });
+  const all = new THREE.Box3(); [...parts, ...wheels].forEach(q => all.union(q.bb));
+  const off = new THREE.Vector3(-(all.min.x + all.max.x) / 2, -all.min.y, -(all.min.z + all.max.z) / 2);   // centrado; ruedas apoyadas en y=0
+  const bp = parts.find(q => q.name === 'body') || parts[0];
+  const bodyW = (bp.bb.max.x - bp.bb.min.x) * ts;                                                          // ancho del cuerpo (sin ruedas ni retrovisores)
+  parts.forEach(q => { q.g.translate(off.x, off.y, off.z); q.g.scale(ts, ts, ts); });
+  const bodyGeo = mergeGeometries(parts.map(q => q.g), false);
+  const wheelList = wheels.map(w => {
+    const c = new THREE.Vector3(); w.bb.getCenter(c);
+    const size = new THREE.Vector3(); w.bb.getSize(size);
+    w.g.translate(-c.x, -c.y, -c.z); w.g.scale(ts, ts, ts);                                                 // geometría centrada en el origen
+    return { geo: w.g, pos: c.add(off).multiplyScalar(ts), radius: Math.max(size.y, size.z) / 2 * ts };      // eje de giro = X
+  });
+  const size = all.getSize(new THREE.Vector3()).multiplyScalar(ts);
+  const auraGeo = mergeGeometries([bodyGeo, ...wheelList.map(w => w.geo.clone().translate(w.pos.x, w.pos.y, w.pos.z))], false);
+  return { map, bodyGeo, wheels: wheelList, auraGeo, bodyW, len: size.z, wid: size.x, height: size.y };
+}
+
 let carAssets = [], course = {}, nitroGeo, nitroMat;
 let selectedCar = 0;
 async function loadAll() {
   const loader = new GLTFLoader();
   const [cars, c1, c2, nit] = await Promise.all([
-    Promise.all(CFG.models.cars.map(url => loader.loadAsync(url))),
+    Promise.all(CFG.vehicles.map(v => loader.loadAsync(v.url))),
     loader.loadAsync(CFG.models.course1), loader.loadAsync(CFG.models.course2),
     loader.loadAsync(CFG.models.nitro)
   ]);
   const S = CFG.modelScale;
 
-  // Conservamos la jerarquía glTF: las ruedas siguen siendo pivotes independientes.
-  carAssets = cars.map((gltf, index) => {
-    const root = gltf.scene;
-    root.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(root);
-    const center = bounds.getCenter(new THREE.Vector3());
-    const wrapper = new THREE.Group();
-    wrapper.add(root);
-    wrapper.position.set(-center.x * S, -bounds.min.y * S, -center.z * S);
-    wrapper.scale.setScalar(S);
-    if (index === 2) wrapper.rotation.y = Math.PI; // la camioneta exportada mira hacia +Z
-    const wheels = [];
-    root.traverse(node => {
-      if (node.name && /wheel/i.test(node.name)) wheels.push(node);
-      if (node.isMesh) {
-        const mats = Array.isArray(node.material) ? node.material : [node.material];
-        mats.forEach(mat => {
-          if (mat.map) {
-            mat.map.minFilter = mat.map.magFilter = THREE.NearestFilter;
-            mat.map.needsUpdate = true;
-          }
-          mat.side = THREE.DoubleSide;
-        });
-      }
-    });
-    const map = (() => {
-      let found = null;
-      root.traverse(o => { if (!found && o.isMesh) found = (Array.isArray(o.material) ? o.material[0] : o.material)?.map || null; });
-      return found;
-    })();
-    return { root: wrapper, wheels, map, name: ['Nascar Car', 'Rayo McQueen', 'Camioneta'][index] };
+  carAssets = cars.map((gltf, i) => {
+    const v = CFG.vehicles[i], a = bakeVehicle(gltf.scene, v.scale, v.yaw);
+    a.map.minFilter = a.map.magFilter = THREE.NearestFilter;
+    return { ...a, name: v.name, url: v.url };
   });
 
   [['course1', c1], ['course2', c2]].forEach(([name, gltf]) => {
@@ -186,36 +200,30 @@ function tintedMap(src, deg) {
 }
 
 const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 });
-const shadowGeo = new THREE.PlaneGeometry(2.8, 4.0).rotateX(-Math.PI / 2);
-function makeCar(assetIndex = 0, mapOverride = null) {
-  const g = new THREE.Group();
-  const visual = carAssets[assetIndex].root.clone(true);
-  if (mapOverride) visual.traverse(o => {
-    if (o.isMesh) o.material = new THREE.MeshLambertMaterial({ map: mapOverride, alphaTest: 0.05, side: THREE.DoubleSide });
-  });
-  g.add(visual);
-  const wheels = [];
-  visual.traverse(o => { if (o.name && /wheel/i.test(o.name)) wheels.push(o); });
-  const s = new THREE.Mesh(shadowGeo, shadowMat); s.position.y = 0.03; g.add(s);
-  g.userData.wheels = wheels;
-  g.userData.visual = visual;
+function makeCar(assetIndex = 0, mat = null) {
+  const a = carAssets[assetIndex], g = new THREE.Group();
+  const m = mat || (a.mat = a.mat || lambert(a.map));
+  g.add(new THREE.Mesh(a.bodyGeo, m));
+  const wheels = a.wheels.map(w => { const mesh = new THREE.Mesh(w.geo, m); mesh.position.copy(w.pos); g.add(mesh); return mesh; });
+  a.shadowGeo = a.shadowGeo || new THREE.PlaneGeometry(a.bodyW * 1.25, a.len * 1.18).rotateX(-Math.PI / 2);
+  const sh = new THREE.Mesh(a.shadowGeo, shadowMat); sh.position.y = 0.03; g.add(sh);
+  g.userData = { wheels, radius: a.wheels[0].radius, asset: a };
   return g;
 }
-function spinWheels(car, dt, speedFactor = 1) {
-  if (!car?.userData?.wheels) return;
-  for (const wheel of car.userData.wheels) wheel.rotation.x += dt * 13 * speedFactor;
+// Las ruedas giran sobre su eje (X) según lo que avanza el vehículo; dist en unidades de juego.
+function spinWheels(car, dist, dt) {
+  const { wheels, radius } = car.userData;
+  const ang = Math.min(dist / radius, CFG.wheelSpinMax * dt);
+  for (const w of wheels) w.rotation.x -= ang;
 }
-function makeAura(car) {
-  const auraGroup = car.userData.visual.clone(true);
-  auraGroup.traverse(o => {
-    if (o.isMesh) o.material = new THREE.MeshBasicMaterial({
-      color: 0x7fd8ff, transparent: true, opacity: 0.38,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
-    });
-  });
-  auraGroup.scale.set(1.16, 1.2, 1.1);
-  auraGroup.visible = false;
-  return auraGroup;
+// Aura del nitro: copia aditiva del vehículo + brillo en el suelo
+function makeFx(car, glowMat) {
+  const a = car.userData.asset;
+  const aura = new THREE.Mesh(a.auraGeo, new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.38, blending: THREE.AdditiveBlending, depthWrite: false }));
+  aura.scale.set(1.16, 1.2, 1.1); aura.visible = false; car.add(aura);
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(a.bodyW * 3.2, a.len * 2.6).rotateX(-Math.PI / 2), glowMat);
+  glow.position.y = 0.06; glow.visible = false; car.add(glow);
+  return { aura, glow };
 }
 
 // ---------- Circuito infinito: piezas recicladas ----------
@@ -246,23 +254,31 @@ function scrollRoad(d) {
 }
 
 // ---------- Jugador y rivales ----------
-let player, aura, auraGlow, nitroItem; const rivals = [];
+let player, aura, auraGlow, nitroItem, cur; let vehicles = []; const rivals = [];
 function buildWorld() {
   for (let k = 0; k < CFG.tileCount; k++) {
     const m = new THREE.Mesh(course.course2.geo, course.course2.mat); scene.add(m); tiles.push(m);
   }
   layoutTiles();
-  player = makeCar(selectedCar); scene.add(player);
-  // Aura azul claro del nitro: copia del coche con brillo aditivo + resplandor en el suelo
-  aura = makeAura(player); player.add(aura);
+  // Resplandor del nitro (textura de píxeles)
   const gc = document.createElement('canvas'); gc.width = gc.height = 24;
   const gg = gc.getContext('2d'), gr = gg.createRadialGradient(12, 12, 1, 12, 12, 12);
   gr.addColorStop(0, 'rgba(140,220,255,0.95)'); gr.addColorStop(1, 'rgba(140,220,255,0)');
   gg.fillStyle = gr; gg.fillRect(0, 0, 24, 24);
   const glowTex = new THREE.CanvasTexture(gc); glowTex.colorSpace = THREE.SRGBColorSpace; glowTex.magFilter = glowTex.minFilter = THREE.NearestFilter;
   const glowMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
-  auraGlow = new THREE.Mesh(new THREE.PlaneGeometry(7, 9).rotateX(-Math.PI / 2), glowMat);
-  auraGlow.position.y = 0.06; auraGlow.visible = false; player.add(auraGlow);
+
+  // Vehículos jugables (todos construidos una vez; solo se ve el elegido). Hitbox según el tamaño real de cada uno frente a un rival (Nascar).
+  const R = carAssets[0];
+  vehicles = carAssets.map((a, i) => {
+    const group = makeCar(i), fx = makeFx(group, glowMat);
+    group.visible = false; scene.add(group);
+    return { group, aura: fx.aura, glow: fx.glow, name: a.name, len: a.len,
+             hitX: 0.86 * (a.bodyW + R.bodyW) / 2, hitZ: 0.91 * (a.len + R.len) / 2 };
+  });
+  let saved = 0; try { saved = parseInt(localStorage.getItem(CFG.vehicleKey) || '0', 10) || 0; } catch (e) { /* sin localStorage */ }
+  selectedCar = vehicles[saved] ? saved : 0;
+  setVehicle(selectedCar);
 
   // Objeto nitro (se recoge al tocarlo)
   const group = new THREE.Group(), mesh = new THREE.Mesh(nitroGeo, nitroMat);
@@ -270,10 +286,15 @@ function buildWorld() {
   group.add(mesh, ng); group.visible = false; scene.add(group);
   nitroItem = { group, mesh, active: false, x: 0, z: 0 };
 
-  const mats = CFG.rivalHues.map(h => tintedMap(carAssets[0].map, h));
+  const mats = CFG.rivalHues.map(h => lambert(tintedMap(carAssets[0].map, h)));
   for (let i = 0; i < CFG.rivalPool; i++) {
     const car = makeCar(0, mats[i % mats.length]); car.visible = false; scene.add(car);
-    rivals.push({ car, active: false, passed: false, fly: null, x: 0, z: 0 });
+    rivals.push({ car, active: false, passed: false, fly: null, special: false, x: 0, z: 0 });
+  }
+  const mcIdx = Math.max(0, CFG.vehicles.findIndex(v => /mcqueen/i.test(v.url)));          // Rayo McQueen: obstáculo raro (reserva aparte)
+  for (let i = 0; i < CFG.mcqueen.pool; i++) {
+    const car = makeCar(mcIdx); car.visible = false; scene.add(car);
+    rivals.push({ car, active: false, passed: false, fly: null, special: true, x: 0, z: 0 });
   }
 }
 
@@ -418,7 +439,7 @@ function crashAudio() {
 let state = 'menu';         // menu | playing | paused | crash | over
 let speed = 0, dist = 0, score = 0, passed = 0, elapsed = 0, spawnDist = 0, crashT = 0, menuT = 0, ctTime = 0, launchT = 0, pausedFrom = 'playing';
 let laneIdx = 1, px = 0, patternQ = [];
-let lap = 0, baseSpeed = 0, nitroT = 0, nitroF = 0, nitroNextLap = 0, nitroSpawn = -1, hitSfxAt = 0;
+let lap = 0, baseSpeed = 0, nitroT = 0, nitroF = 0, nitroNextLap = 0, nitroSpawn = -1, hitSfxAt = 0, mcPending = false, mcNextLap = 0;
 let best = 0;
 try { best = parseInt(localStorage.getItem(CFG.bestKey) || '0', 10) || 0; } catch (e) { /* sin localStorage */ }
 $('hBest').textContent = best;
@@ -431,6 +452,7 @@ function resetGame() {
   layoutTiles();
   lap = 0; baseSpeed = CFG.speedStart; nitroT = 0; nitroF = 0; nitroSpawn = -1; nitroNextLap = randInt(CFG.nitro.minLaps, CFG.nitro.maxLaps);
   nitroItem.active = false; nitroItem.group.visible = false; aura.visible = auraGlow.visible = false;
+  mcPending = false; mcNextLap = randInt(CFG.mcqueen.minLaps, CFG.mcqueen.maxLaps);
   $('hLap').textContent = lapText(); $('nitroBar').classList.add('hidden'); $('lapPop').classList.remove('show');
   speed = CFG.speedStart; dist = 0; score = 0; passed = 0; elapsed = 0; spawnDist = 20;
   laneIdx = 1; px = 0; patternQ = []; lastFree = [1];
@@ -462,9 +484,16 @@ function spawnRow() {
   for (let l = 0; l < 3; l++) {
     if (free.includes(l)) continue;
     if (nitroItem.active && Math.abs(nitroItem.x - CFG.lanes[l]) < 1 && Math.abs(nitroItem.z - CFG.spawnZ) < 25) continue;
-    const pool = rivals.filter(r => !r.active);
-    if (!pool.length) return;
-    const r = pick(pool);
+    let r = null;
+    if (mcPending) {                                                // Rayo McQueen: solo 1 por secuencia, cada 5-10 vueltas
+      const sp = rivals.filter(q => !q.active && q.special);
+      if (sp.length) { r = pick(sp); mcPending = false; }
+    }
+    if (!r) {
+      const pool = rivals.filter(q => !q.active && !q.special);
+      if (!pool.length) return;
+      r = pick(pool);
+    }
     r.active = true; r.passed = false; r.x = CFG.lanes[l]; r.z = CFG.spawnZ + rand(-2, 2);
     r.car.visible = true; r.car.position.set(r.x, 0, r.z);
   }
@@ -475,6 +504,7 @@ function onLap() {
   $('hLap').textContent = lapText();
   $('lapNum').textContent = 'VUELTA ' + lap;
   const pop = $('lapPop'); pop.classList.remove('show'); void pop.offsetWidth; pop.classList.add('show');
+  if (lap >= mcNextLap && !mcPending) { mcPending = true; mcNextLap = lap + randInt(CFG.mcqueen.minLaps, CFG.mcqueen.maxLaps); }
   if (lap >= nitroNextLap && nitroSpawn < 0 && !nitroItem.active) {     // nitro: cada 5-10 vueltas
     nitroSpawn = rand(2, 6);
     nitroNextLap = lap + randInt(CFG.nitro.minLaps, CFG.nitro.maxLaps);
@@ -506,8 +536,8 @@ let camMode = 0;                                     // 0 = persecución · 1 = 
 try { camMode = localStorage.getItem('nascarRunnerCam') === '1' ? 1 : 0; } catch (e) { /* sin localStorage */ }
 function updateCamera(dt, snap) {
   const x = px * 0.7;
-  if (camMode === 0) { camWantPos.set(x, 5.2, 10.5); camWantLook.set(px * 0.5, 1.3, -16); }
-  else { camWantPos.set(x + 5.5, 3.6, 8.5); camWantLook.set(x - 1.5, 1.3, -9); }   // detrás y a la derecha (lado del infield, libre de gradas)
+  if (camMode === 0) { camWantPos.set(x, 5.6, 11.5); camWantLook.set(px * 0.5, 1.3, -16); }
+  else { camWantPos.set(x + 6.2, 4.0, 9.8); camWantLook.set(x - 1.5, 1.3, -9); }   // detrás y a la derecha (lado del infield, libre de gradas)
   if (snap) { camera.position.copy(camWantPos); camLook.copy(camWantLook); }
   else { camera.position.lerp(camWantPos, Math.min(1, dt * 5)); camLook.lerp(camWantLook, Math.min(1, dt * 6)); }
   camera.lookAt(camLook);
@@ -526,8 +556,9 @@ function update(dt) {
   const d = diffNow();
   if (state === 'menu') {
     menuT += dt; scrollRoad(14 * dt);
-    player.rotation.set(0, 0, 0); player.position.set(0, 0, 0); spinWheels(player, dt, 0.35);
-    camera.position.set(Math.sin(menuT * 0.6) * 8, 3.2, Math.cos(menuT * 0.6) * 8);
+    player.rotation.set(0, 0, 0); player.position.set(0, 0, 0); spinWheels(player, 14 * dt, dt);
+    const R = 8 + Math.max(0, cur.len - 3.4) * 0.8;                 // órbita según el largo del vehículo
+    camera.position.set(Math.sin(menuT * 0.6) * R, 3.4, Math.cos(menuT * 0.6) * R);
     camera.lookAt(0, 1, 0); camera.fov = 55; camera.updateProjectionMatrix();
     return;
   }
@@ -569,7 +600,7 @@ function update(dt) {
     player.position.x = px;
     player.rotation.y = (px - target) * 0.18;
     player.rotation.z = (px - target) * 0.05;
-    spinWheels(player, dt, speed / CFG.speedStart);
+    spinWheels(player, speed * dt, dt);
   }
 
   const approach = speed * CFG.approachFactor;
@@ -578,27 +609,27 @@ function update(dt) {
     if (r.fly) {                                                    // rival lanzado por el nitro
       const f = r.fly; f.t += dt; f.vy -= 30 * dt; f.y = Math.max(0, f.y + f.vy * dt);
       r.x += f.vx * dt; r.z += (f.vz + approach) * dt;
-      r.car.position.set(r.x, f.y, r.z); spinWheels(r.car, dt, 1.5); r.car.rotation.z += f.spin * dt; r.car.rotation.x += f.spin * 0.5 * dt;
+      r.car.position.set(r.x, f.y, r.z); spinWheels(r.car, 12 * dt, dt); r.car.rotation.z += f.spin * dt; r.car.rotation.x += f.spin * 0.5 * dt;
       if (f.t > 1.4) { r.active = false; r.fly = null; r.car.visible = false; r.car.rotation.set(0, 0, 0); }
       continue;
     }
-    r.z += approach * dt; r.car.position.z = r.z; spinWheels(r.car, dt, Math.max(0.5, approach / CFG.speedStart));
+    r.z += approach * dt; r.car.position.z = r.z; spinWheels(r.car, (speed - approach) * dt, dt);
     if (!r.passed && r.z > 4) { r.passed = true; passed++; }
     if (r.z > CFG.despawnZ) { r.active = false; r.car.visible = false; continue; }
-    if (state === 'playing' && Math.abs(r.z) < CFG.hitZ && Math.abs(r.x - px) < CFG.hitX) { if (nitroT > 0) knock(r); else crash(); }
+    if (state === 'playing' && Math.abs(r.z) < cur.hitZ && Math.abs(r.x - px) < cur.hitX) { if (nitroT > 0) knock(r); else crash(); }
   }
 
   if (nitroItem.active) {                                           // objeto nitro: gira, flota y se recoge al tocarlo
     nitroItem.z += approach * dt; nitroItem.group.position.z = nitroItem.z;
     nitroItem.mesh.rotation.y += dt * 3; nitroItem.mesh.position.y = 0.7 + Math.sin(performance.now() / 250) * 0.2;
     if (nitroItem.z > CFG.despawnZ) { nitroItem.active = false; nitroItem.group.visible = false; }
-    else if (state === 'playing' && Math.abs(nitroItem.z) < 2.6 && Math.abs(nitroItem.x - px) < 2.0) {
+    else if (state === 'playing' && Math.abs(nitroItem.z) < cur.len / 2 + 1 && Math.abs(nitroItem.x - px) < 2.0) {
       nitroT = CFG.nitro.duration; nitroItem.active = false; nitroItem.group.visible = false;
     }
   }
   const nitroOn = nitroT > 0;                                       // aura azul claro (parpadea en el último 1.5 s)
   aura.visible = auraGlow.visible = nitroOn && (nitroT > 1.5 || ((nitroT * 8) | 0) % 2 === 0);
-  aura.traverse(o => { if (o.isMesh && o.material) o.material.opacity = 0.32 + 0.14 * Math.sin(performance.now() / 80); });
+  aura.material.opacity = 0.32 + 0.14 * Math.sin(performance.now() / 80);
   $('nitroBar').classList.toggle('hidden', !nitroOn);
   if (nitroOn) $('nitroFill').style.width = (100 * nitroT / CFG.nitro.duration) + '%';
   score = Math.floor(dist) + passed * 25;
@@ -613,27 +644,27 @@ function update(dt) {
   }
 }
 
-function chooseCar(index) {
-  if (state !== 'menu' || !carAssets[index]) return;
-  selectedCar = index;
-  if (player) {
-    scene.remove(player);
-    player = makeCar(selectedCar);
-    scene.add(player);
-    aura = makeAura(player); player.add(aura);
-    auraGlow.visible = false;
-    resetGame();
-  }
-  document.querySelectorAll('.car-option').forEach((el, i) => el.classList.toggle('selected', i === index));
-  $('selectedCarName').textContent = carAssets[index].name;
+function setVehicle(i) {
+  const v = vehicles[i]; if (!v) return;
+  selectedCar = i;
+  vehicles.forEach((o, j) => { o.group.visible = j === i; o.aura.visible = o.glow.visible = false; });
+  cur = v; player = v.group; aura = v.aura; auraGlow = v.glow;
+  player.position.set(0, 0, 0); player.rotation.set(0, 0, 0);
+  document.querySelectorAll('.car-option').forEach((el, j) => el.classList.toggle('selected', j === i));
+  $('selectedCarName').textContent = v.name;
+  try { localStorage.setItem(CFG.vehicleKey, String(i)); } catch (e) { /* ignorar */ }
 }
+function chooseCar(index) { if (state === 'menu') setVehicle(index); }
 function initCarSelection() {
-  const names = ['NASCAR CAR', 'RAYO MCQUEEN', 'CAMIONETA'];
   document.querySelectorAll('.car-option').forEach((el, i) => {
-    el.querySelector('b').textContent = names[i];
+    if (carAssets[i]) el.querySelector('b').textContent = carAssets[i].name;
     el.onclick = () => chooseCar(i);
   });
-  chooseCar(selectedCar);
+  setVehicle(selectedCar);                              // sincroniza el menú con el vehículo guardado
+}
+function toMenu() {                                     // volver al menú para elegir otro vehículo
+  stopAllAudio(); setWeather('sunny'); resetGame(); state = 'menu';
+  show('over', false); show('pause', false); show('hud', false); show('lights', false); show('menu', true);
 }
 
 // ---------- Pantallas / entrada ----------
@@ -675,13 +706,17 @@ function togglePause() {
 }
 $('btnStart').onclick = startGame;
 $('btnRestart').onclick = startGame;
-$('btnRestart').onclick = startGame;
+$('btnMenu').onclick = toMenu;
 $('btnResume').onclick = togglePause;
 addEventListener('keydown', e => {
   if (e.repeat) return;
   const k = e.key.toLowerCase();
   if (k === 'escape') { togglePause(); return; }
   if ((state === 'menu' || state === 'over') && (k === 'enter' || k === ' ')) { startGame(); return; }
+  if (state === 'menu' && (k === 'arrowleft' || k === 'a' || k === 'arrowright' || k === 'd')) {   // elegir vehículo con el teclado
+    const n = vehicles.length, dir = (k === 'arrowleft' || k === 'a') ? -1 : 1;
+    setVehicle((selectedCar + dir + n) % n); return;
+  }
   if (k === 'c' && (state === 'playing' || state === 'countdown' || state === 'crash')) { toggleCamera(); return; }
   if (state !== 'playing') return;
   if (k === 'arrowleft' || k === 'a') laneIdx = Math.max(0, laneIdx - 1);
