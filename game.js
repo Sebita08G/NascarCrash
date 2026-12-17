@@ -463,9 +463,9 @@ function buildWorld() {
   group.add(mesh, ng); group.visible = false; scene.add(group);
   nitroItem = { group, mesh, active: false, x: 0, z: 0 };
 
-  const mats = CFG.rivalHues.map(h => lambert(tintedMap(carMap, h)));
+  const mats = CFG.rivalHues.map(h => tintedMap(carAssets[0].map, h));
   for (let i = 0; i < CFG.rivalPool; i++) {
-    const car = makeCar(mats[i % mats.length]); car.visible = false; scene.add(car);
+    const car = makeCar(0, mats[i % mats.length]); car.visible = false; scene.add(car);
     rivals.push({ car, active: false, passed: false, fly: null, x: 0, z: 0 });
   }
 }
