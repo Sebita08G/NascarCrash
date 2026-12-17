@@ -446,8 +446,7 @@ function buildWorld() {
   layoutTiles();
   player = makeCar(selectedCar); scene.add(player);
   // Aura azul claro del nitro: copia del coche con brillo aditivo + resplandor en el suelo
-  aura = new THREE.Mesh(carGeo, new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false }));
-  aura.scale.set(1.16, 1.2, 1.1); aura.visible = false; player.add(aura);
+  aura = makeAura(player); player.add(aura);
   const gc = document.createElement('canvas'); gc.width = gc.height = 24;
   const gg = gc.getContext('2d'), gr = gg.createRadialGradient(12, 12, 1, 12, 12, 12);
   gr.addColorStop(0, 'rgba(140,220,255,0.95)'); gr.addColorStop(1, 'rgba(140,220,255,0)');
